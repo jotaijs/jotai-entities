@@ -64,7 +64,7 @@ import {
  * const adapter = createGraphAdapter({ store, schema: listOf(post) });
  *
  * // The same for both:
- * adapter.ingest([{ id: 'p1', title: 'Hello', author: ada }]).result;
+ * adapter.ingest([{ id: 'p1', title: 'Hello', author: ada }])?.result;
  * // => ['p1']
  * adapter.graph.query.bucket('users').idList();
  * // => ['u1']

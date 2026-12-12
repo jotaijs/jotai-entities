@@ -19,12 +19,12 @@
  * const user = schema<User>().entity('users');
  * const data = JSON.parse('{ "id": 7, "name": "Cy" }');
  *
- * const payload = normalize(data, user);
+ * const normalizedUser = normalize(data, user);
  * // 1. The check of the id throws an `EntitiesError` with the code
  * //    'idNotValid'.
  * // 2. `runOperation` catches it and hands it to the report.
  * // 3. The report is written to the console.
- * // 4. payload => undefined
+ * // 4. normalizedUser => undefined
  */
 
 import type { EntityFields, EntityId } from './types';
@@ -272,12 +272,17 @@ export const LookupErrorCode = {
    *
    * const user = schema<User>().entity('users');
    * const post = schema<Post>().entity('posts', { author: user });
-   * const payload = normalize({ id: 'p1', author: { id: 'u1', name: 'Ada' } }, post);
+   * const normalizedPost = normalize(
+   *   { id: 'p1', author: { id: 'u1', name: 'Ada' } },
+   *   post
+   * );
    *
-   * denormalize('p9', post, payload.entities);
-   * // => undefined
-   * // Bucket "posts", id "p9": the id must name a stored entity.
-   * // details: { code: 'notStored', bucket: 'posts', id: 'p9' }
+   * if (normalizedPost) {
+   *   denormalize('p9', post, normalizedPost.entities);
+   *   // => undefined
+   *   // Bucket "posts", id "p9": the id must name a stored entity.
+   *   // details: { code: 'notStored', bucket: 'posts', id: 'p9' }
+   * }
    */
   NOT_STORED: 'notStored'
 } as const;

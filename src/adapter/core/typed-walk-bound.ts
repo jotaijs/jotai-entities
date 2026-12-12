@@ -124,10 +124,10 @@ type BuilderPayload<F extends Forms, WrittenEntities> = {
  * const adapter = createTypedGraphAdapter({ store, schema: listOf(post) });
  *
  * // Nested data: normalized with the schema, then stored.
- * const { result } = adapter.ingest([
+ * const loaded = adapter.ingest([
  *   { id: 'p1', title: 'Hello', author: ada }
  * ]);
- * // result => ['p1']
+ * // loaded?.result => ['p1']
  *
  * // Flat data: stored as it is.
  * const payload = adapter.normalize([
@@ -140,8 +140,10 @@ type BuilderPayload<F extends Forms, WrittenEntities> = {
  * //     posts: { p2: { id: 'p2', title: 'Again', author: 'u1' } }
  * //   }
  * // }
- * const stored = adapter.ingestPayload(payload);
- * // stored => the payload, with `resultAtom` added
+ * if (payload) {
+ *   const stored = adapter.ingestPayload(payload);
+ *   // stored => the payload, with `resultAtom` added
+ * }
  *
  * adapter.graph.query.bucket('posts').idList(); // ['p1', 'p2']
  * adapter.graph.query.result(); // ['p2'], the result of the last load

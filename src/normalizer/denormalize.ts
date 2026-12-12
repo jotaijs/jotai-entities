@@ -405,7 +405,7 @@ export class Denormalizer implements EntityWalk<EntityId, EntityFields> {
  * };
  *
  * // The root is a list of posts: `[post]`.
- * const back: Post[] = denormalize(['p1'], [post], entities);
+ * const posts = denormalize(['p1'], [post], entities);
  * // => [
  * //   {
  * //     id: 'p1',
@@ -486,7 +486,7 @@ export function denormalize<S extends SchemaNode>(
  * };
  *
  * // The root is a list of posts: `listOf(post)`.
- * const back: Post[] = denormalize(['p1'], listOf(post), entities);
+ * const posts = denormalize(['p1'], listOf(post), entities);
  * // => [
  * //   {
  * //     id: 'p1',

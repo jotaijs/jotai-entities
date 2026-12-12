@@ -447,20 +447,23 @@ type NormalizedOutput = {
  * ];
  *
  * // The root is a list of posts: `[post]`.
- * const { result, entities } = normalize(posts, [post]);
- * // result   => ['p1']
- * // entities => {
- * //   posts: {
- * //     p1: {
- * //       id: 'p1',
- * //       author: 'u1',
- * //       comments: ['c1'],
- * //       meta: { pinned: true, editors: ['u1'] }
- * //     }
- * //   },
- * //   users: { u1: { id: 'u1', name: 'Ada' } },
- * //   comments: { c1: { id: 'c1', text: 'Hi' } }
- * // }
+ * const normalizedPosts = normalize(posts, [post]);
+ * if (normalizedPosts) {
+ *   const { result, entities } = normalizedPosts;
+ *   // result   => ['p1']
+ *   // entities => {
+ *   //   posts: {
+ *   //     p1: {
+ *   //       id: 'p1',
+ *   //       author: 'u1',
+ *   //       comments: ['c1'],
+ *   //       meta: { pinned: true, editors: ['u1'] }
+ *   //     }
+ *   //   },
+ *   //   users: { u1: { id: 'u1', name: 'Ada' } },
+ *   //   comments: { c1: { id: 'c1', text: 'Hi' } }
+ *   // }
+ * }
  */
 export function normalize<
   I extends object & ExtractInputType<S>,
@@ -530,20 +533,23 @@ export function normalize<
  * ];
  *
  * // The root is a list of posts: `listOf(post)`.
- * const { result, entities } = normalize(posts, listOf(post));
- * // result   => ['p1']
- * // entities => {
- * //   posts: {
- * //     p1: {
- * //       id: 'p1',
- * //       author: 'u1',
- * //       comments: ['c1'],
- * //       meta: { pinned: true, editors: ['u1'] }
- * //     }
- * //   },
- * //   users: { u1: { id: 'u1', name: 'Ada' } },
- * //   comments: { c1: { id: 'c1', text: 'Hi' } }
- * // }
+ * const normalizedPosts = normalize(posts, listOf(post));
+ * if (normalizedPosts) {
+ *   const { result, entities } = normalizedPosts;
+ *   // result   => ['p1']
+ *   // entities => {
+ *   //   posts: {
+ *   //     p1: {
+ *   //       id: 'p1',
+ *   //       author: 'u1',
+ *   //       comments: ['c1'],
+ *   //       meta: { pinned: true, editors: ['u1'] }
+ *   //     }
+ *   //   },
+ *   //   users: { u1: { id: 'u1', name: 'Ada' } },
+ *   //   comments: { c1: { id: 'c1', text: 'Hi' } }
+ *   // }
+ * }
  */
 export function normalize<
   F extends Forms,

@@ -1023,14 +1023,14 @@ So a short mention of an entity should carry its `id` and nothing else. If it
 also carries an empty list, that empty list is written over the full one:
 
 ```ts
-const normalized = normalize(
+const normalizedPosts = normalize(
   [
     { id: 'p1', title: 'Post 1', comments: [{ id: 'c1', body: 'first' }] },
     { id: 'p1', comments: [] } // p1 again, with an empty list
   ],
   [post]
 );
-// normalized?.entities.posts.p1 => { id: 'p1', title: 'Post 1', comments: [] }
+// normalizedPosts?.entities.posts.p1 => { id: 'p1', title: 'Post 1', comments: [] }
 
 // With { id: 'p1' } as the second entry, the list would have stayed ['c1'].
 ```
