@@ -28,10 +28,10 @@ export type GraphAdapterWritePrimitives<
 > = {
   applyEntityMergePatch: <K extends BucketKey<TBuckets>>(
     patch: EntityMergePatch<TBuckets, K>
-  ) => boolean;
+  ) => void;
   applyRelationOps: <K extends BucketKey<TBuckets>>(
     patch: GraphRelationOpsPatch<TBuckets, K>
-  ) => boolean;
+  ) => void;
   deleteEntity: <K extends BucketKey<TBuckets>>(
     patch: DeleteEntityPatch<TBuckets, K>
   ) => boolean;

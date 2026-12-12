@@ -17,10 +17,9 @@ import type { GraphAdapterWritePrimitives } from './types';
 /**
  * Builds the three write primitives the CRUD and relation APIs are made of.
  *
- * 1. Each primitive runs one write rule and returns the rule's boolean to
- *    the caller.
- * 2. Whether something changed is decided by the write rule alone. Nothing
- *    here reads the store before or after a write to find out.
+ * 1. Each primitive runs one write rule.
+ * 2. `deleteEntity` hands back the answer of its rule: whether an entity
+ *    was removed. The other two answer nothing.
  *
  * @param input - What the primitives are built from.
  * @param input.writeContext - The store port and the schema's relations,
@@ -36,7 +35,7 @@ import type { GraphAdapterWritePrimitives } from './types';
  *   id: 'p1',
  *   partial: { title: 'Post 1' }
  * });
- * // => false
+ * // Nothing is written: the title is stored already.
  */
 export const buildWritePrimitives = <TBuckets extends EntityBucketMap>(input: {
   writeContext: GraphWriteContext;
