@@ -2,7 +2,6 @@ import { createStore } from 'jotai/vanilla';
 import {
   createSchemaBoundGraphAdapter,
   type GraphAdapterHandle,
-  type GraphAdapterOptions,
   type GraphAdapterStore,
   type GraphBucketMapFromSchema,
   type GraphResultFromSchema,
@@ -72,11 +71,8 @@ export type SeedGraphPayload = NormalizedData<
  * bucket key and relation path is accepted. The table-driven tests need that:
  * their rows carry `bucketKey: string` and entities typed as plain records.
  */
-const bindWide = (
-  rootSchema: SchemaNode,
-  store: GraphAdapterStore,
-  options?: GraphAdapterOptions
-) => createSchemaBoundGraphAdapter({ store, schema: rootSchema, options });
+const bindWide = (rootSchema: SchemaNode, store: GraphAdapterStore) =>
+  createSchemaBoundGraphAdapter({ store, schema: rootSchema });
 
 /**
  * An adapter bound to the seed schema, typed widely (see `bindWide`).
@@ -85,14 +81,12 @@ const bindWide = (
  * (reached through `posts`) and `users` are all described.
  */
 export const createSeedGraphAdapter = (
-  store: GraphAdapterStore = createStore(),
-  options?: GraphAdapterOptions
+  store: GraphAdapterStore = createStore()
 ): SeedGraphAdapter => {
   const { post, user } = createSeedSchemas();
   const { graph, ingestPayload } = bindWide(
     { posts: [post], users: [user] },
-    store,
-    options
+    store
   );
 
   return { ...graph, ingestPayload };

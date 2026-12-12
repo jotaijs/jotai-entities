@@ -15,7 +15,6 @@ import {
   createTypedGraphAdapter,
   type BuilderGraphAdapter
 } from './typed-walk-bound';
-import type { GraphAdapterOptions } from './types';
 
 /**
  * `createGraphAdapter` is declared three times.
@@ -87,8 +86,8 @@ import type { GraphAdapterOptions } from './types';
  * - `WrittenEntities`: the buckets data is written into along the schema.
  * - `Links`: every relation of each bucket, with the bucket it leads to.
  *
- * @param input - The Jotai store, the root schema written with the
- *   builder, and the options of the adapter.
+ * @param input - The Jotai store and the root schema written with the
+ *   builder.
  * @returns The adapter around that schema.
  *
  * @example
@@ -102,7 +101,6 @@ export function createGraphAdapter<
 >(input: {
   store: AdapterStore;
   schema: BuilderSchema<F, ReachedEntities, WrittenEntities, Links>;
-  options?: GraphAdapterOptions;
 }): BuilderGraphAdapter<F, ReachedEntities, WrittenEntities, Links>;
 /**
  * Creates the adapter around a schema of the literal notation.
@@ -119,8 +117,8 @@ export function createGraphAdapter<
  * Type parameters:
  * - `S`: the type of the root schema.
  *
- * @param input - The Jotai store, the root schema written as a literal,
- *   and the options of the adapter.
+ * @param input - The Jotai store and the root schema written as a
+ *   literal.
  * @returns The adapter around that schema.
  *
  * @example
@@ -150,13 +148,12 @@ export function createGraphAdapter<S extends SchemaNode>(
 export function createGraphAdapter(input: {
   store: AdapterStore;
   schema: SchemaNode | SomeBuilderSchema;
-  options?: GraphAdapterOptions;
 }) {
-  const { store, schema, options } = input;
+  const { store, schema } = input;
 
   if (isBuilderSchema(schema)) {
-    return createTypedGraphAdapter({ store, schema, options });
+    return createTypedGraphAdapter({ store, schema });
   }
 
-  return createSchemaBoundGraphAdapter({ store, schema, options });
+  return createSchemaBoundGraphAdapter({ store, schema });
 }

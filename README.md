@@ -46,7 +46,6 @@ New here? Start with the [quick start](#quick-start).
 - [Change data](#change-data)
 - [Errors](#errors)
 - [Good to know](#good-to-know)
-- [React to writes](#react-to-writes)
 - [TypeScript](#typescript)
 - [Further reading](#further-reading)
 
@@ -65,7 +64,7 @@ again. Both are plain functions on plain data, and need no store.
 
 ### With a Jotai store: the adapter
 
-![What the adapter gives. On top, the schema, as [post] in the literal notation or listOf(post) in the builder notation, and your Jotai store both lead into one call: createGraphAdapter({ store, schema }) of jotai-entities/adapter. It gives the adapter and adapter.graph, shown as four cards. 1, Load, on the adapter: ingest(posts) stores nested data and gives the result, the entities and the result atom; ingestPayload stores data that is flat already; normalize and denormalize work without storing, and no call names the schema again. 2, Read in components, adapter.graph.selectors: linkedEntityAtom of post p1 gives its fields with author and comments as atoms, entityFieldsAtom of user u1 gives id u1 and name Ada, relationIdListAtom gives the ids c1 and c2, orderAtom and resultAtom give the list of p1. 3, Read outside React, adapter.graph.query: entityRecord, relationIdList, idList and result give plain values of this moment. 4, Write, adapter.graph: crud.update renames Ada and changes the atom of u1 and no other, relationOps.appendIds adds c3 and changes the list atom of p1 and no other; the option onMutation is a callback given to createGraphAdapter, with one event per write; crud has create, read, update, upsert and remove, relationOps has appendIds, prependIds, removeIds and replaceIds.](docs/images/package-with-a-store.svg)
+![What the adapter gives. On top, the schema, as [post] in the literal notation or listOf(post) in the builder notation, and your Jotai store both lead into one call: createGraphAdapter({ store, schema }) of jotai-entities/adapter. It gives the adapter and adapter.graph, shown as four cards. 1, Load, on the adapter: ingest(posts) stores nested data and gives the result, the entities and the result atom; ingestPayload stores data that is flat already; normalize and denormalize work without storing, and no call names the schema again. 2, Read in components, adapter.graph.selectors: linkedEntityAtom of post p1 gives its fields with author and comments as atoms, entityFieldsAtom of user u1 gives id u1 and name Ada, relationIdListAtom gives the ids c1 and c2, orderAtom and resultAtom give the list of p1. 3, Read outside React, adapter.graph.query: entityRecord, relationIdList, idList and result give plain values of this moment. 4, Write, adapter.graph: crud.update renames Ada and changes the atom of u1 and no other, relationOps.appendIds adds c3 and changes the list atom of p1 and no other; crud has create, read, update, upsert and remove, relationOps has appendIds, prependIds, removeIds and replaceIds.](docs/images/package-with-a-store.svg)
 
 `createGraphAdapter` takes your store and the schema, once. It keeps every
 piece in an atom of its own and gives you what loads, reads and changes
@@ -271,8 +270,8 @@ rows in turn.
 
 Not in this table, because you rarely need them: `normalize` and
 `denormalize` on their own, `ingestPayload`, four more atoms
-(`entityAtom`, `relationPathListAtom`, `sizeAtom`, `bucketKeysAtom`),
-`crud.read` and the `onMutation` callback. Each has its place further down.
+(`entityAtom`, `relationPathListAtom`, `sizeAtom`, `bucketKeysAtom`)
+and `crud.read`. Each has its place further down.
 
 ## Describe your data
 
@@ -1035,29 +1034,6 @@ const normalized = normalize(
 
 // With { id: 'p1' } as the second entry, the list would have stayed ['c1'].
 ```
-
-## React to writes
-
-An optional callback, given when the adapter is created:
-
-```ts
-const adapter = createGraphAdapter({
-  store,
-  schema: [post],
-  options: {
-    onMutation: event => {
-      // One event per write, also when nothing changed.
-      // { kind: 'ingest', bucketKeys, changed }
-      // { kind: 'entityMerge',  bucketKey, id, changed }
-      // { kind: 'relationOps',  bucketKey, id, relationPath, changed }
-      // { kind: 'entityDelete', bucketKey, id, deleted }
-    }
-  }
-});
-```
-
-`changed` tells whether a write changed anything that is stored. It is
-`false` when the values were there already.
 
 ## TypeScript
 

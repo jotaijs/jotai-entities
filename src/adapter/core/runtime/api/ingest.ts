@@ -1,7 +1,7 @@
 /**
  * Ingest API for the graph adapter.
  *
- * Provides normalized payload ingestion with mutation event emission.
+ * Provides normalized payload ingestion.
  * Handles the initial data loading flow into the graph adapter.
  */
 
@@ -10,11 +10,7 @@ import {
   ingestNormalizedPayload,
   type GraphWriteContext
 } from '../../../common/normalizer-core-adapter';
-import type {
-  AdapterMutationEvent,
-  IngestPayload
-} from '../../../common/types';
-import { AdapterMutationKind } from '../../../common/types';
+import type { IngestPayload } from '../../../common/types';
 import type { IngestedPayload } from '../../schema-bound';
 import { OperationName, runOperation } from '../../../../normalizer/errors';
 
@@ -36,17 +32,13 @@ export type IngestPayloadFn<TResult = unknown> = <TPayload extends IngestPayload
  * Builds the ingest entry point of an adapter.
  *
  * 1. One function does the work: it stores the payload through the ingest
- *    rule, then emits one `ingest` event.
+ *    rule.
  * 2. It hands the payload back with `resultAtom` added (see
  *    `IngestPayloadFn`).
- * 3. The event names the buckets of the payload and says whether the load
- *    wrote anything (`changed`). It is emitted for every ingest, also when
- *    nothing changed.
  *
  * @param input - What the entry point is built from.
  * @param input.writeContext - The store port and the schema's relations,
  *   handed to the ingest rule.
- * @param input.emitMutation - Called once per ingest with its event.
  * @param input.resultAtom - The atom of the adapter's result, handed back
  *   with every payload.
  * @returns The ingest entry point.
@@ -54,7 +46,6 @@ export type IngestPayloadFn<TResult = unknown> = <TPayload extends IngestPayload
  * @example
  * const ingestPayload = buildIngest({
  *   writeContext,
- *   emitMutation: event => events.push(event),
  *   resultAtom: selectors.resultAtom
  * });
  *
@@ -63,24 +54,16 @@ export type IngestPayloadFn<TResult = unknown> = <TPayload extends IngestPayload
  *   result: ['p1']
  * });
  * // => { entities: { posts: { p1: {...} } }, result: ['p1'], resultAtom }
- * // events: [{ kind: 'ingest', bucketKeys: ['posts'], changed: true }]
  */
 export const buildIngest = <TResult>(input: {
   writeContext: GraphWriteContext;
-  emitMutation: (event: AdapterMutationEvent) => void;
   resultAtom: Atom<TResult | undefined>;
 }): IngestPayloadFn<TResult> => {
-  const { writeContext, emitMutation, resultAtom } = input;
+  const { writeContext, resultAtom } = input;
 
   const ingestPayload: IngestPayloadFn<TResult> = payload =>
     runOperation(OperationName.INGEST_PAYLOAD, () => {
-      const changed = ingestNormalizedPayload(writeContext, payload);
-
-      emitMutation({
-        kind: AdapterMutationKind.INGEST,
-        bucketKeys: Object.keys(payload.entities),
-        changed
-      });
+      ingestNormalizedPayload(writeContext, payload);
 
       return { ...payload, resultAtom };
     });

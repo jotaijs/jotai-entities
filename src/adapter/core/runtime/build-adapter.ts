@@ -16,7 +16,6 @@ import { createJotaiGraphStore } from '../../common/jotai-graph-store';
 import type { GraphWriteContext } from '../../common/normalizer-core-adapter';
 import { declaredListRelationPaths } from '../../common/schema-relations';
 import { assertEntityId } from '../../../normalizer/utils';
-import type { AdapterMutationEvent } from '../../common/types';
 import type { GraphAdapterHandle, GraphBucketMap } from '../types';
 import {
   dedupeStringArray,
@@ -65,8 +64,8 @@ import type {
  * 4. The write primitives and the ingest entry point, built on the write
  *    context.
  *
- * @param input - The Jotai store, the adapter options and the relations the
- *   bound schema declares.
+ * @param input - The Jotai store and the relations the bound schema
+ *   declares.
  * @returns The runtime (store, selectors, the atoms for the bucket list and
  *   the last result), the write primitives, the ingest entry
  *   point and the check for declared list-relation paths.
@@ -74,7 +73,6 @@ import type {
  * @example
  * const { writePrimitives, ingestPayload } = buildGraphRuntime<Buckets, Result>({
  *   store: createStore(),
- *   options: undefined,
  *   relationResolver: createRelationResolver([postSchema])
  * });
  */
@@ -83,7 +81,6 @@ function buildGraphRuntime<TBuckets extends GraphBucketMap, TResult>(
 ): BuildGraphRuntimeOutput<TBuckets, TResult>;
 function buildGraphRuntime({
   store,
-  options,
   relationResolver
 }: BuildGraphRuntimeInput): BuildGraphRuntimeOutput {
   // The Jotai side: where values are kept. The write rules reach it only as
@@ -101,15 +98,10 @@ function buildGraphRuntime({
   };
   const selectors = buildSelectors(registry, relationResolver);
 
-  const emitMutation = (event: AdapterMutationEvent): void => {
-    options?.onMutation?.(event);
-  };
-
-  const writePrimitives = buildWritePrimitives({ writeContext, emitMutation });
+  const writePrimitives = buildWritePrimitives({ writeContext });
 
   const ingestPayload = buildIngest({
     writeContext,
-    emitMutation,
     resultAtom: selectors.resultAtom
   });
 
@@ -140,7 +132,6 @@ export function buildGraphAdapterWithIngest<
 >(input: BuildGraphRuntimeInput): GraphAdapterWithIngest<TBuckets, TResult> {
   const runtimeBuild = buildGraphRuntime<TBuckets, TResult>({
     store: input.store,
-    options: input.options,
     relationResolver: input.relationResolver
   });
 

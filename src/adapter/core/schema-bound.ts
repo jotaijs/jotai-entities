@@ -17,7 +17,7 @@ import type {
   WithRelationLinks,
   WithRelationPaths
 } from '../common/types';
-import type { GraphAdapterHandle, GraphAdapterOptions } from './types';
+import type { GraphAdapterHandle } from './types';
 import { buildGraphAdapterWithIngest } from './runtime';
 
 /**
@@ -142,7 +142,6 @@ export type IngestedPayload<TPayload, TResult> = TPayload & {
 export type SchemaBoundGraphAdapterInput<S extends SchemaNode> = {
   store: AdapterStore;
   schema: S;
-  options?: GraphAdapterOptions;
 };
 
 export type SchemaBoundGraphAdapter<S extends SchemaNode> = {
@@ -196,7 +195,6 @@ export function createSchemaBoundGraphAdapter<S extends SchemaNode>(
     TResult
   >({
     store: input.store,
-    options: input.options,
     relationResolver
   });
 

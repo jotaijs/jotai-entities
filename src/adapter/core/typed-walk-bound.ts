@@ -15,7 +15,7 @@ import type {
   WithRelationPaths
 } from '../common/types';
 import type { IngestedPayload } from './schema-bound';
-import type { GraphAdapterHandle, GraphAdapterOptions } from './types';
+import type { GraphAdapterHandle } from './types';
 import { buildGraphAdapterWithIngest } from './runtime';
 
 // =====================================================================
@@ -196,7 +196,6 @@ export const createTypedGraphAdapter = <
 >(input: {
   store: AdapterStore;
   schema: BuilderSchema<F, ReachedEntities, WrittenEntities, Links>;
-  options?: GraphAdapterOptions;
 }): BuilderGraphAdapter<F, ReachedEntities, WrittenEntities, Links> => {
   const { schema } = input;
 
@@ -205,7 +204,6 @@ export const createTypedGraphAdapter = <
     IdForm<F>
   >({
     store: input.store,
-    options: input.options,
     // What the runtime asks of a schema, read off the plan the root states.
     relationResolver: createPlanResolver([schema.node()])
   });

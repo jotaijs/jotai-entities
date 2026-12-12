@@ -1,6 +1,5 @@
 import { describe, expect, test } from 'vitest';
 import { createStore } from 'jotai/vanilla';
-import type { GraphAdapterMutationEvent } from '../../adapter';
 import {
   InputErrorCode,
   OperationName,
@@ -31,20 +30,13 @@ const untyped = (value: unknown): string => {
 
 type SeededAdapter = {
   adapter: SeedGraphAdapter;
-  events: GraphAdapterMutationEvent[];
   /** Everything a reader could see, to compare before and after a call. */
   snapshot: () => unknown;
 };
 
 const createSeededAdapter = (): SeededAdapter => {
-  const events: GraphAdapterMutationEvent[] = [];
-  const adapter = createSeedGraphAdapter(createStore(), {
-    onMutation: event => {
-      events.push(event);
-    }
-  });
+  const adapter = createSeedGraphAdapter(createStore());
   adapter.ingestPayload(createGraphSeedPayload());
-  events.length = 0;
 
   const snapshot = (): unknown => {
     const posts = adapter.query.bucket('posts');
@@ -59,7 +51,7 @@ const createSeededAdapter = (): SeededAdapter => {
     };
   };
 
-  return { adapter, events, snapshot };
+  return { adapter, snapshot };
 };
 
 type EntityCall = {
@@ -108,7 +100,7 @@ describe('the id of an entity at the adapter entry points', () => {
   test.for(entityCalls)(
     '[$name] rejects an id that is not a string',
     ({ name, run }) => {
-      const { adapter, events, snapshot } = createSeededAdapter();
+      const { adapter, snapshot } = createSeededAdapter();
       const before = snapshot();
       const reported = watchErrors();
 
@@ -127,14 +119,13 @@ describe('the id of an entity at the adapter entry points', () => {
       ]);
 
       expect(snapshot()).toEqual(before);
-      expect(events).toEqual([]);
     }
   );
 
   test.for(entityCalls)(
     '[$name] rejects the empty string as an id',
     ({ name, run }) => {
-      const { adapter, events, snapshot } = createSeededAdapter();
+      const { adapter, snapshot } = createSeededAdapter();
       const before = snapshot();
       const reported = watchErrors();
 
@@ -153,7 +144,6 @@ describe('the id of an entity at the adapter entry points', () => {
       ]);
 
       expect(snapshot()).toEqual(before);
-      expect(events).toEqual([]);
     }
   );
 });
@@ -214,7 +204,7 @@ describe('the ids handed to a relation operation', () => {
     test.for(rejectedIdLists)(
       `[${name}] rejects a list that holds $id`,
       ({ ids, message, index, found }) => {
-        const { adapter, events, snapshot } = createSeededAdapter();
+        const { adapter, snapshot } = createSeededAdapter();
         const before = snapshot();
         const reported = watchErrors();
 
@@ -235,7 +225,6 @@ describe('the ids handed to a relation operation', () => {
         ]);
 
         expect(snapshot()).toEqual(before);
-        expect(events).toEqual([]);
       }
     );
   }
@@ -248,7 +237,7 @@ describe('a bucket the schema does not describe', () => {
   };
 
   test.for(entityCalls)('[$name] rejects it', ({ name, run }) => {
-    const { adapter, events, snapshot } = createSeededAdapter();
+    const { adapter, snapshot } = createSeededAdapter();
     const before = snapshot();
     const reported = watchErrors();
 
@@ -257,11 +246,10 @@ describe('a bucket the schema does not describe', () => {
 
     expect(snapshot()).toEqual(before);
     expect(adapter.query.bucket('drafts').idList()).toEqual([]);
-    expect(events).toEqual([]);
   });
 
   test('[ingestPayload] rejects it and stores nothing of the payload', () => {
-    const { adapter, events, snapshot } = createSeededAdapter();
+    const { adapter, snapshot } = createSeededAdapter();
     const before = snapshot();
     const reported = watchErrors();
 
@@ -281,7 +269,6 @@ describe('a bucket the schema does not describe', () => {
 
     expect(snapshot()).toEqual(before);
     expect(adapter.query.bucket('drafts').idList()).toEqual([]);
-    expect(events).toEqual([]);
   });
 });
 
@@ -356,7 +343,7 @@ describe('the entities of an ingested payload', () => {
   test.for(rejectedPayloadEntities)(
     'rejects $id and stores nothing of the payload',
     ({ key, entity, message, details }) => {
-      const { adapter, events, snapshot } = createSeededAdapter();
+      const { adapter, snapshot } = createSeededAdapter();
       const before = snapshot();
       const reported = watchErrors();
 
@@ -378,7 +365,6 @@ describe('the entities of an ingested payload', () => {
       ]);
 
       expect(snapshot()).toEqual(before);
-      expect(events).toEqual([]);
     }
   );
 
@@ -472,7 +458,7 @@ describe('the record handed to a CRUD write', () => {
     test.for(rejectedPartials)(
       `[${name}] rejects $id`,
       ({ partial, message, details }) => {
-        const { adapter, events, snapshot } = createSeededAdapter();
+        const { adapter, snapshot } = createSeededAdapter();
         const before = snapshot();
         const reported = watchErrors();
 
@@ -481,7 +467,6 @@ describe('the record handed to a CRUD write', () => {
 
         // Nothing is left behind, not even an empty new entity.
         expect(snapshot()).toEqual(before);
-        expect(events).toEqual([]);
       }
     );
   }

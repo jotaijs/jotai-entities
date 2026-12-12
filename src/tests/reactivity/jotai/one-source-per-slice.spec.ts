@@ -3,7 +3,6 @@ import { createStore, type Atom } from 'jotai/vanilla';
 import {
   createSchemaBoundGraphAdapter,
   type GraphAdapterHandle,
-  type GraphAdapterMutationEvent,
   type GraphBucketMapFromSchema,
   type GraphResultFromSchema
 } from '../../../adapter';
@@ -64,24 +63,17 @@ type PostGraph = GraphAdapterHandle<
 >;
 
 const createAdapter = () => {
-  const events: GraphAdapterMutationEvent[] = [];
   const { graph, ingestPayload } = createSchemaBoundGraphAdapter({
     store: createStore(),
-    schema: [post],
-    options: {
-      onMutation: event => {
-        events.push(event);
-      }
-    }
+    schema: [post]
   });
 
   ingestPayload({
     entities: { posts: { p1: createPostP1() }, comments: {}, users: {} },
     result: ['p1']
   });
-  events.length = 0;
 
-  return { graph, events, ingestPayload };
+  return { graph, ingestPayload };
 };
 
 type SliceCounts = {
@@ -214,7 +206,7 @@ describe('what is stored for a slice', () => {
   });
 
   test('an entity created with nothing but its id exists afterwards', () => {
-    const { graph, events } = createAdapter();
+    const { graph } = createAdapter();
     const { store, selectors } = graph;
 
     expect(
@@ -228,10 +220,6 @@ describe('what is stored for a slice', () => {
       id: 'c9'
     });
     expect(store.get(selectors.orderAtom('comments'))).toEqual(['c9']);
-    // Nothing but the id was stored, so the write reports no change of data.
-    expect(events).toEqual([
-      { kind: 'entityMerge', bucketKey: 'comments', id: 'c9', changed: false }
-    ]);
   });
 });
 
@@ -362,7 +350,7 @@ describe('values that are already stored notify nobody, on every way in', () => 
   });
 
   test('crud.update with an equal field and an equal list', () => {
-    const { graph, events } = createAdapter();
+    const { graph } = createAdapter();
     const { counts } = watchP1(graph);
 
     graph.crud.update({
@@ -376,13 +364,10 @@ describe('values that are already stored notify nobody, on every way in', () => 
     });
 
     expect(counts).toEqual(nobody);
-    expect(events).toEqual([
-      { kind: 'entityMerge', bucketKey: 'posts', id: 'p1', changed: false }
-    ]);
   });
 
   test('a relation operation that changes no id, straight after an ingest', () => {
-    const { graph, events } = createAdapter();
+    const { graph } = createAdapter();
     const { counts } = watchP1(graph);
 
     graph.relationOps.appendIds({
@@ -393,14 +378,5 @@ describe('values that are already stored notify nobody, on every way in', () => 
     });
 
     expect(counts).toEqual(nobody);
-    expect(events).toEqual([
-      {
-        kind: 'relationOps',
-        bucketKey: 'posts',
-        id: 'p1',
-        relationPath: 'comments',
-        changed: false
-      }
-    ]);
   });
 });

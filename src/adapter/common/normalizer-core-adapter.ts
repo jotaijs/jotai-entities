@@ -315,7 +315,7 @@ const prepareEntityWrite = (
  *    nobody reading the result is notified. When `entities` is not an
  *    object, nothing is stored, the result included.
  * 8. The returned boolean says whether the load wrote anything: entities of
- *    a bucket, or the result. The runtime builds its mutation event from it.
+ *    a bucket, or the result.
  *
  * @param context - The store port and the schema's relations.
  * @param payload - The normalized payload: `entities` by bucket key and id,
@@ -428,8 +428,7 @@ export const ingestNormalizedPayload = (
  * Merges a partial record into one entity and stores the outcome.
  *
  * 1. The returned boolean is the one answer to "did this write change what
- *    is stored?". The runtime builds its mutation event from it and does
- *    not read the entity before and after the write.
+ *    is stored?".
  * 2. The merged entity is stored as its slices: its fields, and one list of
  *    ids per list relation (`prepareEntityWrite`). A slice equal to the
  *    stored one, compared by content, keeps its reference. So a partial
@@ -524,9 +523,7 @@ export const applyEntityMergePatch = (
  *    entity. Only that list is written: the entity's fields keep their
  *    reference, so a reader of the fields is not notified.
  * 2. A patch that changes no id writes nothing and notifies nobody.
- * 3. The returned boolean is `true` when something was stored. The runtime
- *    builds its mutation event from it and does not read the ids before and
- *    after the write.
+ * 3. The returned boolean is `true` when something was stored.
  * 4. A list that is not kept yet starts from the ids the fields hold at that
  *    path, if they hold a list there, and is kept on its own from then on.
  *    Starting to keep a list counts as a change, also when it stays empty.

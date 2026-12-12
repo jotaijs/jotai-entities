@@ -18,7 +18,6 @@ import type {
   GraphAdapterHandle,
   GraphBucketMap,
   GraphBucketKey,
-  GraphAdapterOptions,
   GraphAdapterRuntime,
   GraphRelationIdsInput,
   GraphRelationOpsPatch
@@ -148,7 +147,6 @@ export type GraphAdapterWithIngest<
 
 export type BuildGraphRuntimeInput = {
   store: AdapterStore;
-  options?: GraphAdapterOptions;
   /** The relations the bound schema declares. See `GraphWriteContext`. */
   relationResolver: RelationResolver;
 };

@@ -1,7 +1,5 @@
 import type { Atom } from 'jotai/vanilla';
 import type {
-  AdapterMutationEvent,
-  AdapterOptions,
   AdapterStore,
   BucketKey,
   BucketRelationPath,
@@ -344,14 +342,6 @@ export type GraphAdapterHandle<
    */
   relationOps: GraphRelationOpsApi<TBuckets>;
 };
-
-export type GraphAdapterOptions = AdapterOptions;
-
-/**
- * The event passed to `options.onMutation`. A discriminated union: switch on
- * `kind` to reach the fields of one variant.
- */
-export type GraphAdapterMutationEvent = AdapterMutationEvent;
 
 export type GraphAdapterStore = AdapterStore;
 export type GraphRelationOpsPatch<

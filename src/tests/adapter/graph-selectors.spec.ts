@@ -1,15 +1,11 @@
 import { describe, expect, test } from 'vitest';
 import { createStore, type Atom } from 'jotai/vanilla';
-import type {
-  EntityCrudUtils,
-  GraphAdapterMutationEvent
-} from '../../adapter';
+import type { EntityCrudUtils } from '../../adapter';
 import type { TestScenario } from '../shared/types';
 import { createGraphSeedPayload } from '../shared/graph-seed';
 import {
   createSeedGraphAdapter,
-  type SeedGraphAdapter,
-  type SeedGraphPayload
+  type SeedGraphAdapter
 } from '../shared/graph-schema';
 
 type SelectorMutationScenarioInput = {
@@ -23,15 +19,6 @@ type SelectorMutationScenarioExpected = {
   postsSize?: number;
   p1EntityExists?: boolean;
   p1RelationExists?: boolean;
-};
-
-type IngestEventScenarioInput = {
-  /** Loaded one after the other into an empty store. */
-  payloads: SeedGraphPayload[];
-};
-
-type IngestEventScenarioExpected = {
-  events: GraphAdapterMutationEvent[];
 };
 
 /** The atoms `assertSelectorMutationOutcome` reads, by what they hold. */
@@ -138,84 +125,6 @@ describe('adapter selectors', () => {
         sizeAtom,
         expected
       });
-    });
-  });
-
-  describe('runtime atoms and mutation telemetry', () => {
-
-    const ada = { id: 'u1', name: 'Ada' };
-    const bob = { id: 'u2', name: 'Bob' };
-    const firstLoad: SeedGraphPayload = {
-      entities: { users: { u1: ada, u2: bob } },
-      result: 'u1'
-    };
-
-    const ingestScenarios: TestScenario<
-      IngestEventScenarioInput,
-      IngestEventScenarioExpected
-    >[] = [
-      {
-        id: 'ingest-changed-event',
-        description: 'onMutation says whether an ingest wrote anything',
-        input: {
-          payloads: [firstLoad, firstLoad]
-        },
-        expected: {
-          events: [
-            { kind: 'ingest', bucketKeys: ['users'], changed: true },
-            { kind: 'ingest', bucketKeys: ['users'], changed: false }
-          ]
-        }
-      },
-      {
-        id: 'ingest-result-only',
-        description: 'another result alone counts as changed',
-        input: {
-          payloads: [firstLoad, { ...firstLoad, result: 'u2' }]
-        },
-        expected: {
-          events: [
-            { kind: 'ingest', bucketKeys: ['users'], changed: true },
-            { kind: 'ingest', bucketKeys: ['users'], changed: true }
-          ]
-        }
-      },
-      {
-        id: 'ingest-entity-only',
-        description: 'a changed entity alone counts as changed',
-        input: {
-          payloads: [
-            firstLoad,
-            {
-              entities: {
-                users: { u1: { id: 'u1', name: 'Ada L.' }, u2: bob }
-              },
-              result: 'u1'
-            }
-          ]
-        },
-        expected: {
-          events: [
-            { kind: 'ingest', bucketKeys: ['users'], changed: true },
-            { kind: 'ingest', bucketKeys: ['users'], changed: true }
-          ]
-        }
-      }
-    ];
-
-    test.for(ingestScenarios)('[$id] $description', ({ input, expected }) => {
-      const mutationEvents: GraphAdapterMutationEvent[] = [];
-      const adapter = createSeedGraphAdapter(createStore(), {
-        onMutation: event => {
-          mutationEvents.push(event);
-        }
-      });
-
-      for (const payload of input.payloads) {
-        adapter.ingestPayload(payload);
-      }
-
-      expect(mutationEvents).toEqual(expected.events);
     });
   });
 });
