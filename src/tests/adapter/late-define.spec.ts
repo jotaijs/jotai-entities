@@ -1,5 +1,5 @@
 import { createStore } from 'jotai/vanilla';
-import { describe, expect, test } from 'vitest';
+import { assert, describe, expect, test } from 'vitest';
 import { createSchemaBoundGraphAdapter } from '../../adapter';
 import { denormalize, normalize, schema } from '../../normalizer';
 
@@ -11,7 +11,7 @@ import { denormalize, normalize, schema } from '../../normalizer';
  *    `plan-on-schema.spec.ts`). The first group here locks by hand, with
  *    `lockDefinition`.
  * 2. A `define` on a locked definition may repeat its relations. One that
- *    adds, removes or re-targets a relation throws a `TypeError` at its own
+ *    adds, removes or re-targets a relation throws an `Error` at its own
  *    line, and the definition stays as it was.
  * 3. After a rejected `define` everything keeps working, on the relations
  *    the data was stored under.
@@ -65,10 +65,9 @@ describe('lockDefinition: on a schema alone', () => {
     post.lockDefinition();
 
     expect(() => post.define({ author: otherUser })).toThrow(
-      new TypeError(
-        'Bucket "posts": its definition is locked, because entities were ' +
-          'stored under it (changed: "author"). ' +
-          'Define all relations before loading data.'
+      new Error(
+        'Bucket "posts": the relations must be defined before the first ' +
+          'use, got a change after it (changed: "author").'
       )
     );
   });
@@ -81,10 +80,9 @@ describe('a define and the adapter', () => {
     const definitionBefore = post.definition;
 
     expect(() => post.define({ comments: [comment] })).toThrow(
-      new TypeError(
-        'Bucket "posts": its definition is locked, because entities were ' +
-          'stored under it (added: "comments"). ' +
-          'Define all relations before loading data.'
+      new Error(
+        'Bucket "posts": the relations must be defined before the first ' +
+          'use, got a change after it (added: "comments").'
       )
     );
 
@@ -118,7 +116,9 @@ describe('a define and the adapter', () => {
 
     // normalize and denormalize go on with the unchanged relations.
     const input = createPostP1();
-    const { result, entities } = normalize(input, post);
+    const normalized = normalize(input, post);
+    assert.isDefined(normalized);
+    const { result, entities } = normalized;
     expect(denormalize(result, post, entities)).toEqual(input);
   });
 });

@@ -154,14 +154,23 @@ export type BuilderGraphAdapter<
 > = {
   schema: BuilderSchema<F, ReachedEntities, WrittenEntities, Links>;
   graph: GraphAdapterHandle<TypedBucketMap<ReachedEntities, Links>, IdForm<F>>;
-  normalize: (input: NestedForm<F>) => BuilderPayload<F, WrittenEntities>;
-  denormalize: (input: IdForm<F>, entities: ReachedEntities) => NestedForm<F>;
+  normalize: (
+    input: NestedForm<F>
+  ) => BuilderPayload<F, WrittenEntities> | undefined;
+  denormalize: (
+    input: IdForm<F>,
+    entities: ReachedEntities
+  ) => NestedForm<F> | undefined;
   ingestPayload: (
     payload: BuilderPayload<F, WrittenEntities>
-  ) => IngestedPayload<BuilderPayload<F, WrittenEntities>, IdForm<F>>;
+  ) =>
+    | IngestedPayload<BuilderPayload<F, WrittenEntities>, IdForm<F>>
+    | undefined;
   ingest: (
     input: NestedForm<F>
-  ) => IngestedPayload<BuilderPayload<F, WrittenEntities>, IdForm<F>>;
+  ) =>
+    | IngestedPayload<BuilderPayload<F, WrittenEntities>, IdForm<F>>
+    | undefined;
 };
 
 /**
@@ -202,15 +211,24 @@ export const createTypedGraphAdapter = <
   });
 
   const ingest = (value: NestedForm<F>) => {
-    return ingestPayload(normalize(value, schema));
+    const payload = normalize(value, schema);
+
+    // `normalize` has reported the error. Nothing is stored.
+    if (payload === undefined) {
+      return undefined;
+    }
+
+    return ingestPayload(payload);
   };
 
   return {
     schema,
     graph,
     normalize: (value: NestedForm<F>) => normalize(value, schema),
-    denormalize: (value: IdForm<F>, entities: ReachedEntities): NestedForm<F> =>
-      denormalize(value, schema, entities),
+    denormalize: (
+      value: IdForm<F>,
+      entities: ReachedEntities
+    ): NestedForm<F> | undefined => denormalize(value, schema, entities),
     ingestPayload,
     ingest
   };

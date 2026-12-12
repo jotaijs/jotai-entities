@@ -20,8 +20,7 @@ import { readEntityId } from './utils';
  *
  * 1. It holds data and answers questions about one entity: its bucket
  *    (`key`), its relations (`definition`), the same relations compiled
- *    (`plan`), the id of an input object (`getId`), and what stands in for
- *    an entity that is not stored (`fallback`).
+ *    (`plan`), and the id of an input object (`getId`).
  * 2. It does not walk. Going through an input or through stored data,
  *    relation by relation, is done by `Normalizer` and `Denormalizer`,
  *    which ask the schema as they go.
@@ -148,7 +147,7 @@ export class EntitySchema<
    * @param definition The relations to add, or a function that is given this
    *   schema and returns them (`DefineArgument`).
    * @returns This schema, typed with the added relations.
-   * @throws {TypeError} When the schema is locked and the relations would
+   * @throws {Error} When the schema is locked and the relations would
    *   change.
    *
    * @example
@@ -198,8 +197,8 @@ export class EntitySchema<
       );
 
       if (hasSlotChanges(changes)) {
-        throw new TypeError(
-          `Bucket "${this.key}": its definition is locked, because entities were stored under it (${describeSlotChanges(changes)}). Define all relations before loading data.`
+        throw new Error(
+          `Bucket "${this.key}": the relations must be defined before the first use, got a change after it (${describeSlotChanges(changes)}).`
         );
       }
     }
@@ -227,19 +226,19 @@ export class EntitySchema<
    *    read a plan (`prepareSchemasOf`).
    *
    * @returns The plan of this schema.
-   * @throws {TypeError} When the schema is not locked yet.
+   * @throws {Error} When the schema is not locked yet.
    *
    * @example
    * const post = schema<Post>().entity('posts', { author: user });
-   * post.plan;                            // TypeError: not locked yet
+   * post.plan;                            // Error: not locked yet
    * post.lockDefinition();
    * post.plan.slots.map(slot => slot.path); // ['author']
    * post.plan === post.plan;              // true
    */
   get plan(): EntityPlan {
     if (this.currentPlan === undefined) {
-      throw new TypeError(
-        `Bucket "${this.key}": its plan was read before its definition was locked.`
+      throw new Error(
+        `Bucket "${this.key}": the plan must be read after the first use, got a read before it.`
       );
     }
 
@@ -261,7 +260,7 @@ export class EntitySchema<
    *    at their first call with a root. So a schema is locked at its
    *    first use, and nobody has to call this by hand.
    * 4. A `define` that would add, remove or re-target a relation of a
-   *    locked definition throws a `TypeError` and changes nothing. A
+   *    locked definition throws an `Error` and changes nothing. A
    *    `define` that repeats the relations passes, and replaces nothing.
    * 5. A lock is not taken back.
    * 6. It belongs to the schema: a schema that serves several adapters, or
@@ -272,9 +271,9 @@ export class EntitySchema<
    * const post = schema<Post>().entity('posts', { author: user });
    * post.lockDefinition();
    * post.define({ author: user });        // passes: the same relations
-   * post.define({ comments: [comment] }); // TypeError: Bucket "posts": its
-   * // definition is locked, because entities were stored under it
-   * // (added: "comments"). Define all relations before loading data.
+   * post.define({ comments: [comment] }); // Error: Bucket "posts": the
+   * // relations must be defined before the first use, got a change after
+   * // it (added: "comments").
    */
   lockDefinition(): void {
     if (this.currentPlan === undefined) {
@@ -285,24 +284,14 @@ export class EntitySchema<
   /**
    * Extracts the entity's ID from the "id" property.
    *
-   * - No `id` property: throws a `TypeError`. An entity has an id.
-   * - An `id` that is not a string: throws a `TypeError`. `schema<T>()`
+   * - No `id` property: throws an `EntitiesError`. An entity has an id.
+   * - An `id` that is not a string: throws an `EntitiesError`. `schema<T>()`
    *   already rejects such a data type, so this catches data the compiler
    *   does not check, such as parsed JSON.
-   * - An `id` that is the empty string: throws a `TypeError` as well. The
-   *   check is `assertEntityId`.
+   * - An `id` that is the empty string: throws an `EntitiesError` as well.
+   *   The check is `assertEntityId`.
    */
   getId(input: Input): EntityId {
     return readEntityId(this.key, input);
-  }
-
-  /**
-   * What `denormalize` uses for an entity that is not stored.
-   *
-   * @param _id The id that was looked up.
-   * @returns Always `undefined`: a missing entity stays missing.
-   */
-  fallback(_id: EntityId) {
-    return undefined;
   }
 }

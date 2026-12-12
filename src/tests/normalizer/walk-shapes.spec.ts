@@ -1,6 +1,11 @@
-import { describe, expect, test } from 'vitest';
+import { assert, describe, expect, test } from 'vitest';
 import { denormalize, normalize, schema } from '../../normalizer';
 import { Denormalizer } from '../../normalizer/denormalize';
+import {
+  EntitiesError,
+  InputErrorCode,
+  type ErrorDetails
+} from '../../normalizer/errors';
 import { Normalizer } from '../../normalizer/normalize';
 import { prepareSchemasOf } from '../../normalizer/schema-plan';
 import { isArray, isRecord } from '../../utils/guards';
@@ -21,7 +26,7 @@ import { isArray, isRecord } from '../../utils/guards';
  * 1. The first group takes well-formed data apart and puts it together.
  * 2. The second and third group pin what each walk does with data that is
  *    not well-formed: ids where entities are expected, objects without an
- *    id, `null`, entities that are not stored, values of another shape.
+ *    id, `null`, values of another shape.
  */
 
 type User = { id: string; name: string };
@@ -79,7 +84,9 @@ describe('a relation in every kind of place', () => {
   test('normalize replaces each of them by ids and stores the entities', () => {
     const { order } = createSchemas();
 
-    const { result, entities } = normalize(createOrder(), order);
+    const normalized = normalize(createOrder(), order);
+    assert.isDefined(normalized);
+    const { result, entities } = normalized;
 
     expect(result).toBe('o1');
     expect(entities.orders).toEqual({
@@ -103,7 +110,9 @@ describe('a relation in every kind of place', () => {
 
   test('denormalize puts them back', () => {
     const { order } = createSchemas();
-    const { result, entities } = normalize(createOrder(), order);
+    const normalized = normalize(createOrder(), order);
+    assert.isDefined(normalized);
+    const { result, entities } = normalized;
 
     // Strict: a field the input does not have is not added as `undefined`.
     expect(denormalize(result, order, entities)).toStrictEqual(createOrder());
@@ -114,6 +123,7 @@ describe('a relation in every kind of place', () => {
     const ada: User = { id: 'u1', name: 'Ada' };
 
     const asList = normalize([createOrder()], [order]);
+    assert.isDefined(asList);
     expect(asList.result).toEqual(['o1']);
     expect(denormalize(asList.result, [order], asList.entities)).toEqual([
       createOrder()
@@ -123,9 +133,11 @@ describe('a relation in every kind of place', () => {
       { orders: [createOrder()], me: ada },
       { orders: [order], me: user }
     );
+    assert.isDefined(asObject);
     expect(asObject.result).toEqual({ orders: ['o1'], me: 'u1' });
 
     const asGrid = normalize([[{ id: 't1' }], [{ id: 't2' }]], [[tag]]);
+    assert.isDefined(asGrid);
     expect(asGrid.result).toEqual([['t1'], ['t2']]);
     expect(Object.keys(asGrid.entities.tags)).toEqual(['t1', 't2']);
   });
@@ -157,25 +169,38 @@ describe('normalize: what it does at each place', () => {
     });
   });
 
-  const withoutId: { place: string; input: object; message: string }[] = [
+  const withoutId: {
+    place: string;
+    input: object;
+    message: string;
+    details: ErrorDetails;
+  }[] = [
     {
       place: 'one entity',
       input: { id: 'o1', customer: { name: 'No id' } },
-      message: 'Entity "users": the id must be a string, got undefined.'
+      message:
+        'Bucket "users": the id must be a non-empty string, got undefined.',
+      details: {
+        code: InputErrorCode.ID_NOT_VALID,
+        bucket: 'users',
+        found: 'undefined',
+        entity: { name: 'No id' }
+      }
     }
   ];
 
   test.for(withoutId)(
     'an object without an id is refused: $place',
-    ({ input, message }) => {
+    ({ input, message, details }) => {
       const { order } = createSchemas();
-      const normalizer = new Normalizer();
+      // A walk remembers what it has visited: each call gets its own.
+      const follow = () =>
+        new Normalizer().follow(input, prepareSchemasOf(order));
 
       // Where the schema says an entity belongs, an object is an entity,
       // and an entity has an id. The bucket of that entity is named.
-      expect(() => normalizer.follow(input, prepareSchemasOf(order))).toThrow(
-        new TypeError(message)
-      );
+      expect(follow).toThrow(new EntitiesError(details));
+      expect(follow).toThrow(message);
     }
   );
 
@@ -225,40 +250,16 @@ describe('denormalize: what it does at each place', () => {
       o1: {
         id: 'o1',
         customer: 'u1',
-        tags: ['t1', 'gone'],
-        meta: { text: 'checked', editors: ['u1', 'gone'], reviewer: 'gone' },
-        items: [{ quantity: 2, product: 'p1' }, { product: 'gone' }],
-        grid: [['t1', 'gone']],
+        tags: ['t1'],
+        meta: { text: 'checked', editors: ['u1'], reviewer: 'u1' },
+        items: [{ quantity: 2, product: 'p1' }],
+        grid: [['t1']],
         notes: ['t1']
       }
     },
     users: { u1: { id: 'u1', name: 'Ada' } },
     tags: { t1: { id: 't1' } },
     products: { p1: { id: 'p1', name: 'Pen' } }
-  });
-
-  test('an id that is not stored gives undefined, at every place', () => {
-    const { order } = createSchemas();
-
-    const result = new Denormalizer(createStored()).follow('o1', prepareSchemasOf(order));
-
-    expect(result).toEqual({
-      id: 'o1',
-      customer: { id: 'u1', name: 'Ada' },
-      tags: [{ id: 't1' }, undefined],
-      meta: {
-        text: 'checked',
-        editors: [{ id: 'u1', name: 'Ada' }, undefined],
-        reviewer: undefined
-      },
-      items: [
-        { quantity: 2, product: { id: 'p1', name: 'Pen' } },
-        { product: undefined }
-      ],
-      grid: [[{ id: 't1' }, undefined]],
-      // No element is declared: the ids are not replaced.
-      notes: ['t1']
-    });
   });
 
   test('null, and a value of another shape than declared, are left as they are', () => {

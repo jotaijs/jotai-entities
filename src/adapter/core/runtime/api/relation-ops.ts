@@ -19,6 +19,7 @@ import type {
 } from '../types';
 
 import { assertRelationIds } from '../../../common/input-rules';
+import { OperationName, runOperation } from '../../../../normalizer/errors';
 import { hasTargetEntity } from '../utils';
 
 export const buildRelationOps = <TBuckets extends GraphBucketMap>(input: {
@@ -35,8 +36,8 @@ export const buildRelationOps = <TBuckets extends GraphBucketMap>(input: {
     kind: 'append' | 'prepend' | 'remove' | 'replace',
     requireNonEmptyIds = true
   ): boolean => {
-    // Input rules first: a call that breaks one throws before anything is
-    // read, also where the operation would otherwise answer `false`.
+    // Input rules first: a call that breaks one stops here, before anything
+    // is read, also where the operation would otherwise answer `false`.
     assertEntityRef(relationInput.bucketKey, relationInput.id);
     assertRelationIds(
       relationInput.bucketKey,
@@ -72,10 +73,22 @@ export const buildRelationOps = <TBuckets extends GraphBucketMap>(input: {
   };
 
   const relationOps: GraphRelationOpsApi<TBuckets> = {
-    appendIds: input => applyRelationOperation(input, 'append'),
-    prependIds: input => applyRelationOperation(input, 'prepend'),
-    removeIds: input => applyRelationOperation(input, 'remove'),
-    replaceIds: input => applyRelationOperation(input, 'replace', false)
+    appendIds: input =>
+      runOperation(OperationName.RELATION_OPS_APPEND_IDS, () =>
+        applyRelationOperation(input, 'append')
+      ),
+    prependIds: input =>
+      runOperation(OperationName.RELATION_OPS_PREPEND_IDS, () =>
+        applyRelationOperation(input, 'prepend')
+      ),
+    removeIds: input =>
+      runOperation(OperationName.RELATION_OPS_REMOVE_IDS, () =>
+        applyRelationOperation(input, 'remove')
+      ),
+    replaceIds: input =>
+      runOperation(OperationName.RELATION_OPS_REPLACE_IDS, () =>
+        applyRelationOperation(input, 'replace', false)
+      )
   };
 
   return relationOps;

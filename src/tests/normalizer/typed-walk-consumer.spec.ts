@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'vitest';
+import { assert, describe, expect, test } from 'vitest';
 import { denormalize, normalize } from '../../normalizer';
 import { listOf, schema } from '../../normalizer/typed-walk';
 
@@ -63,7 +63,9 @@ const createTree = (): Post => {
 describe('typed walk: the shapes of the consumer app', () => {
   test('the types are worked out, through both circles', () => {
     const typed = normalize(createTree(), post);
+    assert.isDefined(typed);
     const back = denormalize(typed.result, post, typed.entities);
+    assert.isDefined(back);
 
     // The buckets: relation fields hold ids.
     const listId: string | undefined = typed.entities.users['u2']?.contactList;

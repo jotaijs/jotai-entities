@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'vitest';
+import { assert, describe, expect, test } from 'vitest';
 import { denormalize, normalize } from '../../normalizer';
 import { listOf, schema } from '../../normalizer/typed-walk';
 import { forgetField } from '../shared/forget-field';
@@ -44,7 +44,9 @@ const createPost = (): Post => {
 
 describe('typed walk: relations inside plain objects', () => {
   test('the stored form and the result are typed through the plain objects', () => {
-    const { result, entities } = normalize(createPost(), post);
+    const normalized = normalize(createPost(), post);
+    assert.isDefined(normalized);
+    const { result, entities } = normalized;
 
     // Stored: ids inside the plain object, the plain fields kept.
     const editorIds: string[] | undefined = entities.posts['p1']?.meta.editors;
@@ -55,6 +57,7 @@ describe('typed walk: relations inside plain objects', () => {
 
     // Read: entities inside the plain object.
     const back = denormalize(result, post, entities);
+    assert.isDefined(back);
     const editorName: string | undefined = back.meta.editors[1]?.name;
     const label: string | undefined = back.items?.[1]?.product.label;
 
@@ -87,7 +90,9 @@ describe('typed walk: relations inside plain objects', () => {
 // =====================================================================
 describe('typed walk: a schema known only as some schema', () => {
   test('a plain call names exactly the buckets that were created', () => {
-    const { entities } = normalize({ id: 'u1', name: 'Ada' }, user);
+    const normalized = normalize({ id: 'u1', name: 'Ada' }, user);
+    assert.isDefined(normalized);
+    const { entities } = normalized;
 
     expect(Object.keys(entities)).toEqual(['users']);
     const name: string | undefined = entities.users['u1']?.name;
@@ -139,6 +144,7 @@ describe('typed walk: a schema is complete when it is created', () => {
     forgetField(relations, 'notes');
 
     const after = normalize(createPage(), page);
+    assert.isDefined(after);
     expect(after).toEqual(before);
     expect(after.entities.pages['g1']?.notes).toEqual(['n1']);
     expect(denormalize(after.result, page, after.entities)).toEqual(

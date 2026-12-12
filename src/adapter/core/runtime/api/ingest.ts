@@ -16,6 +16,7 @@ import type {
 } from '../../../common/types';
 import { AdapterMutationKind } from '../../../common/types';
 import type { IngestedPayload } from '../../schema-bound';
+import { OperationName, runOperation } from '../../../../normalizer/errors';
 
 /**
  * Ingest entry point that takes any payload shape ingest can process, and
@@ -29,7 +30,7 @@ import type { IngestedPayload } from '../../schema-bound';
  */
 export type IngestPayloadFn<TResult = unknown> = <TPayload extends IngestPayload>(
   payload: TPayload
-) => IngestedPayload<TPayload, TResult>;
+) => IngestedPayload<TPayload, TResult> | undefined;
 
 /**
  * Builds the ingest entry point of an adapter.
@@ -71,17 +72,18 @@ export const buildIngest = <TResult>(input: {
 }): IngestPayloadFn<TResult> => {
   const { writeContext, emitMutation, resultAtom } = input;
 
-  const ingestPayload: IngestPayloadFn<TResult> = payload => {
-    const changed = ingestNormalizedPayload(writeContext, payload);
+  const ingestPayload: IngestPayloadFn<TResult> = payload =>
+    runOperation(OperationName.INGEST_PAYLOAD, () => {
+      const changed = ingestNormalizedPayload(writeContext, payload);
 
-    emitMutation({
-      kind: AdapterMutationKind.INGEST,
-      bucketKeys: Object.keys(payload.entities),
-      changed
+      emitMutation({
+        kind: AdapterMutationKind.INGEST,
+        bucketKeys: Object.keys(payload.entities),
+        changed
+      });
+
+      return { ...payload, resultAtom };
     });
-
-    return { ...payload, resultAtom };
-  };
 
   return ingestPayload;
 };

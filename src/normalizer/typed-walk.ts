@@ -365,8 +365,7 @@ const fieldsOf = <Pairs extends PairsShape<Pairs>, ReachedEntities>(
  * for it.
  *
  * 1. The plan walk asks the thing a node leads to for its bucket, its id
- *    reader, what it gives for a missing entity, and its plan. An entity
- *    made by a call gives all four.
+ *    reader, and its plan. An entity made by a call gives all three.
  * 2. The plan is made when it is first asked for, not when the entity is
  *    created. By then an entity that leads back to itself exists, so a
  *    circle needs no second move.
@@ -377,10 +376,6 @@ const fieldsOf = <Pairs extends PairsShape<Pairs>, ReachedEntities>(
  *    nothing, and its definition in the other notation is empty.
  * 5. An id is read as a compiled schema reads it (`readEntityId`): an
  *    entity has an id, and one without is an error.
- * 6. It is stricter than a compiled schema in one answer, because the
- *    types of a schema written with calls say more: a relation leads to an
- *    entity. An id that is not stored is an error on reading, where a
- *    compiled schema gives `undefined`.
  *
  * @param key - The bucket of the entity.
  * @param fields - The relations of the entity as a tree, read when the
@@ -392,8 +387,9 @@ const fieldsOf = <Pairs extends PairsShape<Pairs>, ReachedEntities>(
  *
  * target.key;                 // 'posts'
  * target.getId({ id: 'p1' }); // 'p1'
- * target.getId({});           // TypeError: the id must be a string
- * target.fallback('p9');      // TypeError: no entity is stored under "p9"
+ * target.getId({});
+ * // EntitiesError: Bucket "posts": the id must be a non-empty string, got
+ * // undefined.
  * target.plan.listPaths;      // ['comments']
  */
 const createTarget = (
@@ -406,9 +402,6 @@ const createTarget = (
     key,
     definition: {},
     getId: input => readEntityId(key, input),
-    fallback: id => {
-      throw new TypeError(`Bucket "${key}": no entity is stored under "${id}".`);
-    },
     lockDefinition: () => {},
     get plan() {
       plan ??= planFromFields(target, target.definition, fields());
@@ -767,7 +760,9 @@ export class SchemaBuilder<Input extends object> {
     const slot: { step?: DeclaredStep<Input, ReachedEntities, Key> } = {};
     const self = lazy((): DeclaredStep<Input, ReachedEntities, Key> => {
       if (slot.step === undefined) {
-        throw new TypeError(`Bucket "${key}": used before it was complete.`);
+        throw new Error(
+          `Bucket "${key}": the entity must be complete before it is used as a schema, got a use inside its entityWithSelf callback.`
+        );
       }
       return slot.step;
     });

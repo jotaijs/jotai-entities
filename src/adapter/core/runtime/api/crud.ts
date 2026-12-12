@@ -10,6 +10,7 @@ import {
   type EntityCrudUtils
 } from '../../../common/crud-utils';
 import type { EntityBucketMap } from '../../../common/types';
+import { OperationName, runOperation } from '../../../../normalizer/errors';
 import type {
   AssertEntityRecordFn,
   AssertEntityRefFn,
@@ -21,10 +22,12 @@ import type {
  * Builds the CRUD API of an adapter.
  *
  * 1. Every operation first checks the bucket key and id it was called with
- *    (`assertEntityRef`), and throws before anything is read or written.
+ *    (`assertEntityRef`), before anything is read or written. A call that
+ *    breaks the rule is reported and answers `undefined`.
  * 2. `create`, `update` and `upsert` then check their record
  *    (`assertEntityRecord`), also before anything is read. So a record that
- *    breaks a rule throws also where the call would otherwise answer `false`.
+ *    breaks a rule is reported also where the call would otherwise answer
+ *    `false`.
  * 3. The operations themselves are the shared CRUD utilities, reading through
  *    `readEntity` and writing through the write primitives.
  *
@@ -46,7 +49,9 @@ import type {
  * crud.update({ bucketKey: 'posts', id: 'p1', partial: { title: 'New' } });
  * // => true
  * crud.update({ bucketKey: 'posts', id: '', partial: { title: 'New' } });
- * // TypeError: Entity "posts": the id must not be an empty string.
+ * // => undefined
+ * // reported: Bucket "posts": the id must be a non-empty string, got an empty
+ * // string.
  */
 export const buildCrud = <TBuckets extends EntityBucketMap>(input: {
   readEntity: ReadEntityFn<TBuckets>;
@@ -65,40 +70,45 @@ export const buildCrud = <TBuckets extends EntityBucketMap>(input: {
   );
 
   return {
-    create: createInput => {
-      assertEntityRef(createInput.bucketKey, createInput.id);
-      assertEntityRecord(
-        createInput.bucketKey,
-        createInput.id,
-        createInput.entity
-      );
-      return crud.create(createInput);
-    },
-    read: readInput => {
-      assertEntityRef(readInput.bucketKey, readInput.id);
-      return crud.read(readInput);
-    },
-    update: updateInput => {
-      assertEntityRef(updateInput.bucketKey, updateInput.id);
-      assertEntityRecord(
-        updateInput.bucketKey,
-        updateInput.id,
-        updateInput.partial
-      );
-      return crud.update(updateInput);
-    },
-    upsert: upsertInput => {
-      assertEntityRef(upsertInput.bucketKey, upsertInput.id);
-      assertEntityRecord(
-        upsertInput.bucketKey,
-        upsertInput.id,
-        upsertInput.partial
-      );
-      return crud.upsert(upsertInput);
-    },
-    remove: removeInput => {
-      assertEntityRef(removeInput.bucketKey, removeInput.id);
-      return crud.remove(removeInput);
-    }
+    create: createInput =>
+      runOperation(OperationName.CRUD_CREATE, () => {
+        assertEntityRef(createInput.bucketKey, createInput.id);
+        assertEntityRecord(
+          createInput.bucketKey,
+          createInput.id,
+          createInput.entity
+        );
+        return crud.create(createInput);
+      }),
+    read: readInput =>
+      runOperation(OperationName.CRUD_READ, () => {
+        assertEntityRef(readInput.bucketKey, readInput.id);
+        return crud.read(readInput);
+      }),
+    update: updateInput =>
+      runOperation(OperationName.CRUD_UPDATE, () => {
+        assertEntityRef(updateInput.bucketKey, updateInput.id);
+        assertEntityRecord(
+          updateInput.bucketKey,
+          updateInput.id,
+          updateInput.partial
+        );
+        return crud.update(updateInput);
+      }),
+    upsert: upsertInput =>
+      runOperation(OperationName.CRUD_UPSERT, () => {
+        assertEntityRef(upsertInput.bucketKey, upsertInput.id);
+        assertEntityRecord(
+          upsertInput.bucketKey,
+          upsertInput.id,
+          upsertInput.partial
+        );
+        return crud.upsert(upsertInput);
+      }),
+    remove: removeInput =>
+      runOperation(OperationName.CRUD_REMOVE, () => {
+        assertEntityRef(removeInput.bucketKey, removeInput.id);
+        return crud.remove(removeInput);
+      })
   };
 };

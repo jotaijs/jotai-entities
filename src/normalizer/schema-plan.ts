@@ -989,7 +989,7 @@ const preparedRoots = new WeakMap<SchemaNode, PlanNode>();
  * const feed = [post];
  * prepareSchemasOf(feed);              // { kind: 'entityList', target: post }
  * prepareSchemasOf(feed) === prepareSchemasOf(feed); // true
- * post.define({ tags: [tag] });        // TypeError: locked
+ * post.define({ tags: [tag] });        // Error: locked
  */
 export const prepareSchemasOf = (schema: SchemaNode): PlanNode => {
   const known = preparedRoots.get(schema);

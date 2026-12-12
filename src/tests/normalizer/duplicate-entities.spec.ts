@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'vitest';
+import { assert, describe, expect, test } from 'vitest';
 import { normalize, schema } from '../../normalizer';
 
 /**
@@ -34,8 +34,9 @@ const createCommentSchema = () => {
 
 /** Normalizes the comments and returns what is stored for `c1`. */
 const normalizeC1 = (comments: Comment[]) => {
-  const { entities } = normalize(comments, [createCommentSchema()]);
-  const { c1 } = entities.comments;
+  const normalized = normalize(comments, [createCommentSchema()]);
+  assert.isDefined(normalized);
+  const { c1 } = normalized.entities.comments;
 
   return c1;
 };

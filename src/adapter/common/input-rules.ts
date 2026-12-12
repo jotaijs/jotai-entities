@@ -4,6 +4,7 @@ import {
   type RelationResolver
 } from './schema-relations';
 import type { EntityRecord } from './types';
+import { EntitiesError, InputErrorCode } from '../../normalizer/errors';
 import { assertEntityId } from '../../normalizer/utils';
 import { describeValueKind } from '../../utils/type-utils';
 import { isArray, isPlainObject, isRecord } from '../../utils/guards';
@@ -11,11 +12,12 @@ import { isArray, isPlainObject, isRecord } from '../../utils/guards';
 /**
  * Input rules: what the adapter accepts at its entry points.
  *
- * 1. Input that breaks a rule is not repaired and not ignored. The call
- *    throws a `TypeError` before anything is read or written, so the store
- *    is left exactly as it was.
- * 2. Every message starts with the entity's bucket, the way the message of
- *    `assertEntityId` does: `Entity "posts": ...`.
+ * 1. Input that breaks a rule is not repaired and not ignored. The check
+ *    throws an `EntitiesError` before anything is read or written, so the
+ *    store is left exactly as it was. The call reports the error and
+ *    answers `undefined`.
+ * 2. Every message starts with the bucket: `Bucket "posts": ...`. The
+ *    sentences are built in `errors.ts` (`describeError`).
  * 3. The rules know buckets, ids and list names. They use no store.
  */
 
@@ -34,23 +36,24 @@ import { isArray, isPlainObject, isRecord } from '../../utils/guards';
  *   bucket. It answers `undefined` for a bucket the schema does not describe.
  * @param bucketKey - The bucket to check.
  * @returns Nothing.
- * @throws {TypeError} When the schema does not describe the bucket.
+ * @throws {EntitiesError} When the schema does not describe the bucket.
  *
  * @example
  * // The schema describes posts, and comments through posts.
  * assertKnownBucket(relationResolver, 'comments');
  * // passes
  * assertKnownBucket(relationResolver, 'drafts');
- * // TypeError: Bucket "drafts": the schema does not describe this bucket.
+ * // EntitiesError: Bucket "drafts": the schema must describe the bucket.
  */
 export const assertKnownBucket = (
   relationResolver: RelationResolver,
   bucketKey: string
 ): void => {
   if (relationResolver(bucketKey) === undefined) {
-    throw new TypeError(
-      `Bucket "${bucketKey}": the schema does not describe this bucket.`
-    );
+    throw new EntitiesError({
+      code: InputErrorCode.BUCKET_NOT_DESCRIBED,
+      bucket: bucketKey
+    });
   }
 };
 
@@ -67,16 +70,18 @@ export const assertKnownBucket = (
  * @param key - The key the entity sits under inside that bucket.
  * @param entity - The entity record.
  * @returns Nothing.
- * @throws {TypeError} When the key or the entity's `id` is not an id, or when
- *   the two differ.
+ * @throws {EntitiesError} When the key or the entity's `id` is not an id, or
+ *   when the two differ.
  *
  * @example
  * assertEntityKeyMatchesId('posts', 'p1', { id: 'p1', title: 'Post 1' });
  * // passes
  * assertEntityKeyMatchesId('posts', 'p1', { id: 'p2', title: 'Post 1' });
- * // TypeError: Entity "posts": the id "p2" does not match its key "p1".
+ * // EntitiesError: Bucket "posts", key "p1": the id of the entity must equal
+ * // its key, got "p2".
  * assertEntityKeyMatchesId('posts', 'p1', { title: 'Post 1' });
- * // TypeError: Entity "posts": the id must be a string, got undefined.
+ * // EntitiesError: Bucket "posts": the id must be a non-empty string, got
+ * // undefined.
  */
 export const assertEntityKeyMatchesId = (
   bucketKey: string,
@@ -85,13 +90,17 @@ export const assertEntityKeyMatchesId = (
 ): void => {
   const { id } = entity;
 
-  assertEntityId(bucketKey, key);
-  assertEntityId(bucketKey, id);
+  assertEntityId(bucketKey, key, entity);
+  assertEntityId(bucketKey, id, entity);
 
   if (id !== key) {
-    throw new TypeError(
-      `Entity "${bucketKey}": the id "${id}" does not match its key "${key}".`
-    );
+    throw new EntitiesError({
+      code: InputErrorCode.ID_DIFFERS_FROM_KEY,
+      bucket: bucketKey,
+      key,
+      id,
+      entity
+    });
   }
 };
 
@@ -108,7 +117,7 @@ export const assertEntityKeyMatchesId = (
  * @param id - The id of the call.
  * @param record - The record handed to the write.
  * @returns Nothing.
- * @throws {TypeError} When the record carries another id.
+ * @throws {EntitiesError} When the record carries another id.
  *
  * @example
  * assertRecordId('posts', 'p1', { title: 'Hello' });
@@ -116,8 +125,8 @@ export const assertEntityKeyMatchesId = (
  * assertRecordId('posts', 'p1', { id: 'p1', title: 'Hello' });
  * // passes
  * assertRecordId('posts', 'p1', { id: 'p2', title: 'Hello' });
- * // TypeError: Entity "posts": the id "p2" of the record does not match the
- * // id "p1" of the call.
+ * // EntitiesError: Bucket "posts", id "p1": the id of the record must equal
+ * // the id of the call, got "p2".
  */
 export const assertRecordId = (
   bucketKey: string,
@@ -127,9 +136,12 @@ export const assertRecordId = (
   const { id: recordId } = record;
 
   if (recordId !== undefined && recordId !== id) {
-    throw new TypeError(
-      `Entity "${bucketKey}": the id "${String(recordId)}" of the record does not match the id "${id}" of the call.`
-    );
+    throw new EntitiesError({
+      code: InputErrorCode.ID_DIFFERS_FROM_CALL,
+      bucket: bucketKey,
+      id,
+      record
+    });
   }
 };
 
@@ -148,7 +160,7 @@ export const assertRecordId = (
  * @param declaredPaths - The list-relation paths the schema declares for the
  *   bucket.
  * @returns Nothing.
- * @throws {TypeError} When a declared field holds something other than a
+ * @throws {EntitiesError} When a declared field holds something other than a
  *   list of string ids.
  *
  * @example
@@ -160,8 +172,8 @@ export const assertRecordId = (
  * assertDeclaredLists('posts', { id: 'p1', tags: [1, 2] }, ['comments']);
  * // passes: 'tags' is not declared
  * assertDeclaredLists('posts', { id: 'p1', comments: 'c1' }, ['comments']);
- * // TypeError: Entity "posts": the list "comments" must be a list of string
- * // ids, got string.
+ * // EntitiesError: Bucket "posts", list "comments": the value must be a list
+ * // of string ids, got string.
  */
 export const assertDeclaredLists = (
   bucketKey: string,
@@ -196,21 +208,21 @@ export const assertDeclaredLists = (
  * @param relationResolver - The relations the bound schema declares.
  * @param buckets - The `entities` of the payload, by bucket key.
  * @returns Nothing.
- * @throws {TypeError} When the payload breaks one of the rules above.
+ * @throws {EntitiesError} When the payload breaks one of the rules above.
  *
  * @example
  * assertIngestPayload(relationResolver, {
  *   posts: { p1: { id: 'p1', title: 'Post 1', comments: ['c1'] } },
  *   drafts: { d1: { id: 'd1' } }
  * });
- * // TypeError: Bucket "drafts": the schema does not describe this bucket.
+ * // EntitiesError: Bucket "drafts": the schema must describe the bucket.
  *
  * @example
  * assertIngestPayload(relationResolver, {
  *   posts: { p1: { id: 'p1', title: 'Post 1', comments: ['c1', 7] } }
  * });
- * // TypeError: Entity "posts": the list "comments" must hold string ids, got
- * // number at index 1.
+ * // EntitiesError: Bucket "posts", list "comments", index 1: the entry must be
+ * // a non-empty string, got number.
  */
 export const assertIngestPayload = (
   relationResolver: RelationResolver,
@@ -248,18 +260,18 @@ export const assertIngestPayload = (
  * @param relationPath - The path of the list inside the entity.
  * @param ids - The value handed in as the list of ids.
  * @returns Nothing.
- * @throws {TypeError} When `ids` is not a list, or an entry is not a string
+ * @throws {EntitiesError} When `ids` is not a list, or an entry is not a string
  *   with content.
  *
  * @example
  * assertRelationIds('posts', 'comments', ['c1', 'c2']);
  * // passes
  * assertRelationIds('posts', 'comments', ['c1', 7]);
- * // TypeError: Entity "posts": the list "comments" must hold string ids, got
- * // number at index 1.
+ * // EntitiesError: Bucket "posts", list "comments", index 1: the entry must be
+ * // a non-empty string, got number.
  * assertRelationIds('posts', 'comments', ['c1', '']);
- * // TypeError: Entity "posts": the list "comments" must hold string ids, got
- * // an empty string at index 1.
+ * // EntitiesError: Bucket "posts", list "comments", index 1: the entry must be
+ * // a non-empty string, got an empty string.
  */
 export const assertRelationIds = (
   bucketKey: string,
@@ -267,9 +279,13 @@ export const assertRelationIds = (
   ids: unknown
 ): void => {
   if (!isArray(ids)) {
-    throw new TypeError(
-      `Entity "${bucketKey}": the list "${relationPath}" must be a list of string ids, got ${describeValueKind(ids)}.`
-    );
+    throw new EntitiesError({
+      code: InputErrorCode.LIST_NOT_A_LIST,
+      bucket: bucketKey,
+      list: relationPath,
+      found: describeValueKind(ids),
+      value: ids
+    });
   }
 
   for (const [index, id] of ids.entries()) {
@@ -278,8 +294,13 @@ export const assertRelationIds = (
     }
 
     const found = id === '' ? 'an empty string' : describeValueKind(id);
-    throw new TypeError(
-      `Entity "${bucketKey}": the list "${relationPath}" must hold string ids, got ${found} at index ${index}.`
-    );
+    throw new EntitiesError({
+      code: InputErrorCode.LIST_HOLDS_NON_ID,
+      bucket: bucketKey,
+      list: relationPath,
+      index,
+      found,
+      ids
+    });
   }
 };

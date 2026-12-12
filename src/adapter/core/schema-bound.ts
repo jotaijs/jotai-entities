@@ -2,7 +2,6 @@ import type { Atom } from 'jotai/vanilla';
 import { denormalize, normalize } from '../../normalizer';
 import type { ValueOf } from 'type-fest';
 import type {
-  DenormalizedResult,
   ExtractInputType,
   ListRelationPathsByBucket,
   NormalizedData,
@@ -154,23 +153,27 @@ export type SchemaBoundGraphAdapter<S extends SchemaNode> = {
   >;
   normalize: (
     input: ExtractInputType<S>
-  ) => NormalizedData<ExtractInputType<S>, S>;
+  ) => NormalizedData<ExtractInputType<S>, S> | undefined;
   denormalize: (
     input: NormalizedResult<ExtractInputType<S>, S>,
     entities: NormalizedEntities<S>
-  ) => DenormalizedResult<S>;
+  ) => ExtractInputType<S> | undefined;
   ingestPayload: (
     payload: NormalizedData<ExtractInputType<S>, S>
-  ) => IngestedPayload<
-    NormalizedData<ExtractInputType<S>, S>,
-    GraphResultFromSchema<S>
-  >;
+  ) =>
+    | IngestedPayload<
+        NormalizedData<ExtractInputType<S>, S>,
+        GraphResultFromSchema<S>
+      >
+    | undefined;
   ingest: (
     input: ExtractInputType<S>
-  ) => IngestedPayload<
-    NormalizedData<ExtractInputType<S>, S>,
-    GraphResultFromSchema<S>
-  >;
+  ) =>
+    | IngestedPayload<
+        NormalizedData<ExtractInputType<S>, S>,
+        GraphResultFromSchema<S>
+      >
+    | undefined;
 };
 
 /**
@@ -204,14 +207,23 @@ export function createSchemaBoundGraphAdapter<S extends SchemaNode>(
   const denormalizeWithSchema = (
     value: NormalizedResult<ExtractInputType<S>, S>,
     entities: NormalizedEntities<S>
-  ): DenormalizedResult<S> => {
+  ): ExtractInputType<S> | undefined => {
     return denormalize(value, input.schema, entities);
   };
 
   const ingest = (
     value: ExtractInputType<S>
-  ): IngestedPayload<NormalizedData<ExtractInputType<S>, S>, TResult> => {
-    return ingestPayload(normalizeWithSchema(value));
+  ):
+    | IngestedPayload<NormalizedData<ExtractInputType<S>, S>, TResult>
+    | undefined => {
+    const payload = normalizeWithSchema(value);
+
+    // `normalize` has reported the error. Nothing is stored.
+    if (payload === undefined) {
+      return undefined;
+    }
+
+    return ingestPayload(payload);
   };
 
   return {

@@ -259,7 +259,8 @@ type CrudWriteAccess<TBuckets extends EntityBucketMap> = {
  * 2. The answer does not say whether stored data changed. A write equal to
  *    what is stored is carried out and answers `true`; the entity keeps its
  *    reference and its atoms notify nobody.
- * 3. A call that breaks an input rule throws. It does not answer `false`.
+ * 3. A call that breaks an input rule is reported and answers `undefined`
+ *    (`TRejected`). It does not answer `false`.
  *
  * @example
  * // stored: posts/p1 = { id: 'p1', title: 'Hello' }
@@ -271,11 +272,14 @@ type CrudWriteAccess<TBuckets extends EntityBucketMap> = {
  * // => { created: true }
  */
 export type EntityCrudUtils<
-  TBuckets extends EntityBucketMap = EntityBucketMap
+  TBuckets extends EntityBucketMap = EntityBucketMap,
+  // What a write answers when its input broke a rule. The adapter's `crud`
+  // answers `undefined`; `createCrudUtils` has no input rules: `never`.
+  TRejected = undefined
 > = {
   create: <K extends BucketKey<TBuckets>>(
     input: CrudCreateInput<TBuckets, K>
-  ) => boolean;
+  ) => boolean | TRejected;
 
   /**
    * Imperative snapshot read for one entity.
@@ -289,13 +293,13 @@ export type EntityCrudUtils<
   ) => TBuckets[K] | undefined;
   update: <K extends BucketKey<TBuckets>>(
     input: CrudUpdateInput<TBuckets, K>
-  ) => boolean;
+  ) => boolean | TRejected;
   upsert: <K extends BucketKey<TBuckets>>(
     input: CrudUpsertInput<TBuckets, K>
-  ) => { created: boolean };
+  ) => { created: boolean } | TRejected;
   remove: <K extends BucketKey<TBuckets>>(
     input: CrudDeleteInput<TBuckets, K>
-  ) => boolean;
+  ) => boolean | TRejected;
 };
 
 /**
@@ -341,7 +345,7 @@ const ensureIdImmutability = <TRecord extends EntityRecord>(
 export const createCrudUtils = <TBuckets extends EntityBucketMap>(
   readAccess: CrudReadAccess<TBuckets>,
   writeAccess: CrudWriteAccess<TBuckets>
-): EntityCrudUtils<TBuckets> => {
+): EntityCrudUtils<TBuckets, never> => {
   return {
     create: input => {
       const existingEntity = readAccess.getEntity(input.bucketKey, input.id);

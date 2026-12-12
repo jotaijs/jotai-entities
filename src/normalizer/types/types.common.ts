@@ -42,8 +42,8 @@ export type Dictionary<T> = { [id: string]: T | undefined };
  * - Always a string. Inside a bucket the id is the key of a plain object, so
  *   the key and the entity's own `id` field hold the same value.
  * - `schema<T>()` does not accept a data type whose `id` is anything else,
- *   and `normalize` throws a `TypeError` for an entity whose `id` is present
- *   but not a string.
+ *   and `normalize` reports an entity whose `id` is present but not a
+ *   string, and returns `undefined`.
  * - Numbers are not accepted: the merge engine and the adapter
  *   work with string ids only.
  *
@@ -174,7 +174,6 @@ export interface EntitySchemaNode<
   readonly definition: Definition;
 
   getId(input: Input): EntityId;
-  fallback(id: EntityId): object | undefined;
   /**
    * Locks the definition and compiles its plan: `define` may repeat its
    * relations afterwards, and may not change them. See

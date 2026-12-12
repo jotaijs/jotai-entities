@@ -2,6 +2,8 @@ import { createStore } from 'jotai';
 import { describe, expect, test } from 'vitest';
 import { createSchemaBoundGraphAdapter } from '../../adapter/core';
 import { schema } from '../../normalizer';
+import { InputErrorCode, OperationName } from '../../normalizer/errors';
+import { watchErrors } from '../shared/watch-errors';
 
 /**
  * `crud.create`, `crud.update` and `crud.upsert` take the id of an entity
@@ -42,18 +44,28 @@ describe('crud: the id of a record is the id of the call', () => {
 
   test('create with another id in the record is rejected', () => {
     const graph = createGraph();
+    const reported = watchErrors();
 
-    expect(() =>
+    expect(
       graph.crud.create({
         bucketKey: 'posts',
         id: 'p1',
         entity: { id: 'p2', title: 'Hello' }
       })
-    ).toThrow(
-      new TypeError(
-        'Entity "posts": the id "p2" of the record does not match the id "p1" of the call.'
-      )
-    );
+    ).toBeUndefined();
+    expect(reported).toEqual([
+      {
+        operation: OperationName.CRUD_CREATE,
+        message:
+          'Bucket "posts", id "p1": the id of the record must equal the id of the call, got "p2".',
+        details: {
+          code: InputErrorCode.ID_DIFFERS_FROM_CALL,
+          bucket: 'posts',
+          id: 'p1',
+          record: { id: 'p2', title: 'Hello' }
+        }
+      }
+    ]);
     expect(graph.crud.read({ bucketKey: 'posts', id: 'p1' })).toBeUndefined();
     expect(graph.crud.read({ bucketKey: 'posts', id: 'p2' })).toBeUndefined();
   });

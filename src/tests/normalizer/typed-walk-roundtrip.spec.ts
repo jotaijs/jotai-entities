@@ -1,6 +1,8 @@
-import { describe, expect, expectTypeOf, test } from 'vitest';
+import { assert, describe, expect, expectTypeOf, test } from 'vitest';
 import { denormalize, normalize } from '../../normalizer';
+import { LookupErrorCode, OperationName } from '../../normalizer/errors';
 import { listOf, schema } from '../../normalizer/typed-walk';
+import { watchErrors } from '../shared/watch-errors';
 
 // Only the nested data types are declared, as with the real library.
 type User = { id: string; name: string };
@@ -59,9 +61,16 @@ describe('typed walk: writing', () => {
 
 describe('typed walk: there and back', () => {
   test('write with the typed walk, read with the typed walk', () => {
-    const { result, entities } = normalize(createPosts(), listOf(post));
+    const normalized = normalize(createPosts(), listOf(post));
+    assert.isDefined(normalized);
+    const { result, entities } = normalized;
 
-    const back: Post[] = denormalize(result, listOf(post), entities);
+    const back: Post[] | undefined = denormalize(
+      result,
+      listOf(post),
+      entities
+    );
+    assert.isDefined(back);
     const [first] = back;
 
     expect(back).toEqual(createPosts());
@@ -73,10 +82,21 @@ describe('typed walk: there and back', () => {
   });
 
   test('an id that is not stored is an error on reading', () => {
-    const { entities } = normalize(createPosts(), listOf(post));
+    const normalized = normalize(createPosts(), listOf(post));
+    assert.isDefined(normalized);
+    const reported = watchErrors();
 
-    expect(() => denormalize('gone', post, entities)).toThrow(
-      new TypeError('Bucket "posts": no entity is stored under "gone".')
-    );
+    expect(denormalize('gone', post, normalized.entities)).toBeUndefined();
+    expect(reported).toEqual([
+      {
+        operation: OperationName.DENORMALIZE,
+        message: 'Bucket "posts", id "gone": the id must name a stored entity.',
+        details: {
+          code: LookupErrorCode.NOT_STORED,
+          bucket: 'posts',
+          id: 'gone'
+        }
+      }
+    ]);
   });
 });

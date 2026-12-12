@@ -1,10 +1,16 @@
-import { describe, expect, expectTypeOf, test } from 'vitest';
+import { assert, describe, expect, expectTypeOf, test } from 'vitest';
 import {
   denormalize,
   normalize,
   schema,
   type SchemaNode
 } from '../../normalizer';
+import {
+  InputErrorCode,
+  LookupErrorCode,
+  OperationName
+} from '../../normalizer/errors';
+import { watchErrors } from '../shared/watch-errors';
 
 /**
  * Type-level regression tests for the normalizer.
@@ -94,6 +100,7 @@ describe('normalizer inferred types', () => {
   test('nested and self-referencing schemas normalize to id references', () => {
     const { post } = createSchemas();
     const normalized = normalize(createPosts(), [post]);
+    assert.isDefined(normalized);
 
     expectTypeOf(normalized.result).toEqualTypeOf<string[]>();
     expectTypeOf(normalized.entities.posts['p1']).toEqualTypeOf<
@@ -141,10 +148,11 @@ describe('normalizer inferred types', () => {
     const { post } = createSchemas();
     const input = createPosts();
     const normalized = normalize(input, [post]);
+    assert.isDefined(normalized);
 
     const restored = denormalize(normalized.result, [post], normalized.entities);
 
-    expectTypeOf(restored).toEqualTypeOf<Post[]>();
+    expectTypeOf(restored).toEqualTypeOf<Post[] | undefined>();
     expect(restored).toEqual(input);
   });
 
@@ -153,17 +161,29 @@ describe('normalizer inferred types', () => {
     const ada = { id: 'u1', name: 'Ada' };
     const entities = { users: { u1: ada } };
 
-    test('returns undefined for a missing entity ID', () => {
-      const result = denormalize('u2', userSchema, entities);
+    test('an id that is not stored is an error on reading', () => {
+      const reported = watchErrors();
+      const read = () => denormalize('u2', userSchema, entities);
 
-      expectTypeOf(result).toEqualTypeOf<User | undefined>();
-      expect(result).toBeUndefined();
+      expectTypeOf(read).returns.toEqualTypeOf<User | undefined>();
+      expect(read()).toBeUndefined();
+      expect(reported).toEqual([
+        {
+          operation: OperationName.DENORMALIZE,
+          message: 'Bucket "users", id "u2": the id must name a stored entity.',
+          details: {
+            code: LookupErrorCode.NOT_STORED,
+            bucket: 'users',
+            id: 'u2'
+          }
+        }
+      ]);
     });
 
     test('keeps the object and replaces its me field with the user', () => {
       const result = denormalize({ me: 'u1' }, { me: userSchema }, entities);
 
-      expectTypeOf(result).toEqualTypeOf<{ me: User }>();
+      expectTypeOf(result).toEqualTypeOf<{ me: User } | undefined>();
       expect(result).toEqual({ me: ada });
     });
   });
@@ -209,14 +229,34 @@ describe('normalizer inferred types', () => {
     // schema goes through a `SchemaNode` parameter, as in the test above, so
     // the wrong ids compile.
     const { user } = createSchemas();
+    const reported = watchErrors();
     const normalizeWith = (wide: SchemaNode, id: unknown) =>
       normalize([{ id, name: 'Ada' }], wide);
 
-    expect(() => normalizeWith([user], 7)).toThrow(
-      new TypeError('Entity "users": the id must be a string, got number.')
-    );
-    expect(() => normalizeWith([user], null)).toThrow(
-      new TypeError('Entity "users": the id must be a string, got null.')
-    );
+    expect(normalizeWith([user], 7)).toBeUndefined();
+    expect(normalizeWith([user], null)).toBeUndefined();
+    expect(reported).toEqual([
+      {
+        operation: OperationName.NORMALIZE,
+        message:
+          'Bucket "users": the id must be a non-empty string, got number.',
+        details: {
+          code: InputErrorCode.ID_NOT_VALID,
+          bucket: 'users',
+          found: 'number',
+          entity: { id: 7, name: 'Ada' }
+        }
+      },
+      {
+        operation: OperationName.NORMALIZE,
+        message: 'Bucket "users": the id must be a non-empty string, got null.',
+        details: {
+          code: InputErrorCode.ID_NOT_VALID,
+          bucket: 'users',
+          found: 'null',
+          entity: { id: null, name: 'Ada' }
+        }
+      }
+    ]);
   });
 });

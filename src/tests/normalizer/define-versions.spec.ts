@@ -1,4 +1,4 @@
-import { describe, expect, expectTypeOf, test } from 'vitest';
+import { assert, describe, expect, expectTypeOf, test } from 'vitest';
 import { normalize, schema } from '../../normalizer';
 
 /**
@@ -29,10 +29,9 @@ describe('define: the bucket is typed from the newer version', () => {
     });
     const userWithList = user.define({ list: contactList });
 
-    const { users, lists } = normalize(
-      createUserInput(),
-      userWithList
-    ).entities;
+    const normalized = normalize(createUserInput(), userWithList);
+    assert.isDefined(normalized);
+    const { users, lists } = normalized.entities;
     const { u1 } = users;
     const { l1 } = lists;
 

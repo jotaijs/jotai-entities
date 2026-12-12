@@ -24,7 +24,9 @@ describe('denormalize: what counts as already visited', () => {
     const personSchema = createPersonSchema();
     const ada: Person = { id: 'u1', name: 'Ada' };
     ada.friends = [ada];
-    const { result, entities } = normalize(ada, personSchema);
+    const normalized = normalize(ada, personSchema);
+    assert.isDefined(normalized);
+    const { result, entities } = normalized;
 
     const back = denormalize(result, personSchema, entities);
 
@@ -60,7 +62,9 @@ describe('denormalize: what counts as already visited', () => {
       team: { id: 'member-7', name: 'The team' },
       member: { id: '7', name: 'The member' }
     };
-    const { result, entities } = normalize(input, page);
+    const normalized = normalize(input, page);
+    assert.isDefined(normalized);
+    const { result, entities } = normalized;
 
     const back = denormalize(result, page, entities);
 

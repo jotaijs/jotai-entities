@@ -78,8 +78,8 @@ export type BuildGraphRuntimeOutput<
 export type IsListRelationPathFn = (bucketKey: string, relationPath: string) => boolean;
 
 /**
- * Checks the bucket key and id an entry point was called with, and throws a
- * `TypeError` when they cannot name an entity.
+ * Checks the bucket key and id an entry point was called with, and throws an
+ * `EntitiesError` when they cannot name an entity.
  *
  * 1. The bucket is checked first, by `assertKnownBucket`: the bound schema
  *    has to describe it.
@@ -93,15 +93,16 @@ export type IsListRelationPathFn = (bucketKey: string, relationPath: string) => 
  * @example
  * assertEntityRef('posts', 'p1');   // passes
  * assertEntityRef('posts', 7);
- * // TypeError: Entity "posts": the id must be a string, got number.
+ * // EntitiesError: Bucket "posts": the id must be a non-empty string, got
+ * // number.
  * assertEntityRef('drafts', 'd1');
- * // TypeError: Bucket "drafts": the schema does not describe this bucket.
+ * // EntitiesError: Bucket "drafts": the schema must describe the bucket.
  */
 export type AssertEntityRefFn = (bucketKey: string, id: unknown) => void;
 
 /**
- * Checks the record a CRUD write was called with, and throws a `TypeError`
- * when it breaks an input rule.
+ * Checks the record a CRUD write was called with, and throws an
+ * `EntitiesError` when it breaks an input rule.
  *
  * 1. The id of the record is checked first, by `assertRecordId`: a record
  *    carries the id of the call, or none.
@@ -120,11 +121,11 @@ export type AssertEntityRefFn = (bucketKey: string, id: unknown) => void;
  * // The schema declares 'comments' as a list relation of posts.
  * assertEntityRecord('posts', 'p1', { title: 'Hello' });   // passes
  * assertEntityRecord('posts', 'p1', { id: 'p2' });
- * // TypeError: Entity "posts": the id "p2" of the record does not match the
- * // id "p1" of the call.
+ * // EntitiesError: Bucket "posts", id "p1": the id of the record must equal
+ * // the id of the call, got "p2".
  * assertEntityRecord('posts', 'p1', { comments: 'c1' });
- * // TypeError: Entity "posts": the list "comments" must be a list of string
- * // ids, got string.
+ * // EntitiesError: Bucket "posts", list "comments": the value must be a list
+ * // of string ids, got string.
  */
 export type AssertEntityRecordFn = (
   bucketKey: string,

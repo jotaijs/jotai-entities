@@ -1,4 +1,4 @@
-import { describe, expect, expectTypeOf, test } from 'vitest';
+import { assert, describe, expect, expectTypeOf, test } from 'vitest';
 import {
   normalize,
   schema,
@@ -194,6 +194,7 @@ describe('type engine: cases that were once wrong', () => {
       { feed: [createPost()], me: ada, note: 'hello' },
       feedSchema
     );
+    assert.isDefined(normalized);
 
     expectTypeOf(normalized.result.feed).toEqualTypeOf<string[]>();
     expect(normalized.result).toEqual({

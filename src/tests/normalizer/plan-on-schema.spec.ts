@@ -45,8 +45,8 @@ const createSchemas = () => {
 };
 
 const lockedMessage = (bucket: string, changes: string): string =>
-  `Bucket "${bucket}": its definition is locked, because entities were ` +
-  `stored under it (${changes}). Define all relations before loading data.`;
+  `Bucket "${bucket}": the relations must be defined before the first use, ` +
+  `got a change after it (${changes}).`;
 
 const createPost = (): Post => ({
   id: 'p1',
@@ -62,14 +62,14 @@ describe('the first use of a root locks every schema the root reaches', () => {
     normalize(createPost(), post);
 
     expect(() => post.define({ tags: [tag] })).toThrow(
-      new TypeError(lockedMessage('posts', 'added: "tags"'))
+      new Error(lockedMessage('posts', 'added: "tags"'))
     );
     expect(() => user.define(self => ({ friends: [self] }))).toThrow(
-      new TypeError(lockedMessage('users', 'added: "friends"'))
+      new Error(lockedMessage('users', 'added: "friends"'))
     );
     // `comment` is reached through `post.comments`.
     expect(() => comment.define({ author: undefined })).toThrow(
-      new TypeError(lockedMessage('comments', 'removed: "author"'))
+      new Error(lockedMessage('comments', 'removed: "author"'))
     );
   });
 
@@ -83,9 +83,9 @@ describe('the first use of a root locks every schema the root reaches', () => {
 
     expect(denormalize('p1', post, entities)).toEqual(createPost());
 
-    expect(() => post.define({ tags: [tag] })).toThrow(TypeError);
-    expect(() => user.define(self => ({ friends: [self] }))).toThrow(TypeError);
-    expect(() => comment.define({ author: undefined })).toThrow(TypeError);
+    expect(() => post.define({ tags: [tag] })).toThrow(Error);
+    expect(() => user.define(self => ({ friends: [self] }))).toThrow(Error);
+    expect(() => comment.define({ author: undefined })).toThrow(Error);
   });
 
 });
@@ -95,20 +95,16 @@ describe('a root is prepared once', () => {
     const first = createSchemas();
     prepareSchemasOf({ feed: [first.post], extra: { owner: first.user } });
 
-    expect(() => first.post.define({ tags: [first.tag] })).toThrow(TypeError);
-    expect(() => first.comment.define({ author: undefined })).toThrow(
-      TypeError
-    );
+    expect(() => first.post.define({ tags: [first.tag] })).toThrow(Error);
+    expect(() => first.comment.define({ author: undefined })).toThrow(Error);
 
     // A list of lists, and a list of plain objects.
     const second = createSchemas();
     prepareSchemasOf([[second.tag]]);
     prepareSchemasOf([{ item: second.post }]);
 
-    expect(() => second.tag.define(self => ({ parent: self }))).toThrow(
-      TypeError
-    );
-    expect(() => second.post.define({ tags: [second.tag] })).toThrow(TypeError);
+    expect(() => second.tag.define(self => ({ parent: self }))).toThrow(Error);
+    expect(() => second.post.define({ tags: [second.tag] })).toThrow(Error);
   });
 
 });

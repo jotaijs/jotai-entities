@@ -1,4 +1,5 @@
 import { EntitySchema } from './entity-v2';
+import { EntitiesError, InputErrorCode } from './errors';
 import type {
   EntityId,
   EntitySchemaNode,
@@ -25,9 +26,9 @@ export const isEntityId = (v: unknown): v is EntityId => {
 /**
  * Checks that a value can be the id of an entity, and throws when it cannot.
  *
- * 1. An id is a string. Any other value throws a `TypeError` that names the
- *    entity and the kind of value it got.
- * 2. An id is not empty. The empty string throws a `TypeError`.
+ * 1. An id is a string. Any other value throws an `EntitiesError` that
+ *    names the entity and the kind of value it got.
+ * 2. An id is not empty. The empty string throws an `EntitiesError`.
  * 3. This is the one place that decides what an id is. `normalize` calls it
  *    for every entity, and the graph adapter for every id it is handed.
  *
@@ -35,30 +36,39 @@ export const isEntityId = (v: unknown): v is EntityId => {
  *   its bucket, such as `users`. It is used in the message only.
  * @param id - The value to check.
  * @returns Nothing. After the call TypeScript treats `id` as an `EntityId`.
- * @throws {TypeError} When `id` is not a string, or is the empty string.
+ * @throws {EntitiesError} When `id` is not a string, or is the empty string.
  *
  * @example
  * assertEntityId('users', 'u1');
  * // passes
  * assertEntityId('users', 7);
- * // TypeError: Entity "users": the id must be a string, got number.
+ * // EntitiesError: Bucket "users": the id must be a non-empty string, got
+ * // number.
  * assertEntityId('users', '');
- * // TypeError: Entity "users": the id must not be an empty string.
+ * // EntitiesError: Bucket "users": the id must be a non-empty string, got an
+ * // empty string.
  */
 export function assertEntityId(
   entityKey: string,
-  id: unknown
+  id: unknown,
+  entity?: unknown
 ): asserts id is EntityId {
   if (!isEntityId(id)) {
-    throw new TypeError(
-      `Entity "${entityKey}": the id must be a string, got ${describeValueKind(id)}.`
-    );
+    throw new EntitiesError({
+      code: InputErrorCode.ID_NOT_VALID,
+      bucket: entityKey,
+      found: describeValueKind(id),
+      entity
+    });
   }
 
   if (id === '') {
-    throw new TypeError(
-      `Entity "${entityKey}": the id must not be an empty string.`
-    );
+    throw new EntitiesError({
+      code: InputErrorCode.ID_NOT_VALID,
+      bucket: entityKey,
+      found: 'an empty string',
+      entity
+    });
   }
 }
 
@@ -124,24 +134,26 @@ export const nonNullable = <T>(item: T): item is NonNullable<T> => {
  * 1. An entity has an id. Where a schema says an entity belongs, an object
  *    is that entity, so an object without an `id` is refused.
  * 2. It is refused like an `id` that is not a string, or the empty string:
- *    with a `TypeError` that names the bucket (`assertEntityId`).
+ *    with an `EntitiesError` that names the bucket (`assertEntityId`).
  *
  * @param entityKey - The bucket of the entity, for the message.
  * @param input - The entity as it was handed in.
  * @returns The id.
- * @throws {TypeError} When there is no id, or it is not a non-empty string.
+ * @throws {EntitiesError} When there is no id, or it is not a non-empty string.
  *
  * @example
  * readEntityId('users', { id: 'u1', name: 'Ada' }); // 'u1'
  * readEntityId('users', { name: 'Ada' });
- * // TypeError: Entity "users": the id must be a string, got undefined.
+ * // EntitiesError: Bucket "users": the id must be a non-empty string, got
+ * // undefined.
  * readEntityId('users', { id: 7 });
- * // TypeError: Entity "users": the id must be a string, got number.
+ * // EntitiesError: Bucket "users": the id must be a non-empty string, got
+ * // number.
  */
 export const readEntityId = (entityKey: string, input: unknown): EntityId => {
   const id = isRecord(input) ? input['id'] : undefined;
 
-  assertEntityId(entityKey, id);
+  assertEntityId(entityKey, id, input);
 
   return id;
 };

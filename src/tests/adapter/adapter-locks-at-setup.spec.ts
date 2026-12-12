@@ -34,8 +34,8 @@ const createSchemas = () => {
 };
 
 const lockedMessage = (bucket: string, changes: string): string =>
-  `Bucket "${bucket}": its definition is locked, because entities were ` +
-  `stored under it (${changes}). Define all relations before loading data.`;
+  `Bucket "${bucket}": the relations must be defined before the first use, ` +
+  `got a change after it (${changes}).`;
 
 describe('creating an adapter locks the schemas its roots reach', () => {
   test('a define that changes a relation is rejected, before any data', () => {
@@ -43,11 +43,11 @@ describe('creating an adapter locks the schemas its roots reach', () => {
     createSchemaBoundGraphAdapter({ store: createStore(), schema: [post] });
 
     expect(() => post.define({ comments: [comment] })).toThrow(
-      new TypeError(lockedMessage('posts', 'added: "comments"'))
+      new Error(lockedMessage('posts', 'added: "comments"'))
     );
     // Reached through `post.author`.
     expect(() => user.define(self => ({ friends: [self] }))).toThrow(
-      new TypeError(lockedMessage('users', 'added: "friends"'))
+      new Error(lockedMessage('users', 'added: "friends"'))
     );
   });
 

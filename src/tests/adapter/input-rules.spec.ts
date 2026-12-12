@@ -2,15 +2,22 @@ import { describe, expect, test } from 'vitest';
 import { createStore } from 'jotai/vanilla';
 import type { GraphAdapterMutationEvent } from '../../adapter';
 import {
+  InputErrorCode,
+  OperationName,
+  type ErrorDetails,
+  type OperationNameType
+} from '../../normalizer/errors';
+import {
   createSeedGraphAdapter,
   type SeedGraphAdapter
 } from '../shared/graph-schema';
 import { createGraphSeedPayload } from '../shared/graph-seed';
+import { watchErrors } from '../shared/watch-errors';
 
 /**
  * What the adapter accepts at its entry points. Input that breaks a rule is
- * not repaired and not ignored: the call throws a `TypeError`, and the store
- * is left exactly as it was.
+ * not repaired and not ignored: the call reports the error and answers
+ * `undefined`, and the store is left exactly as it was.
  */
 
 /**
@@ -56,37 +63,37 @@ const createSeededAdapter = (): SeededAdapter => {
 };
 
 type EntityCall = {
-  name: string;
+  name: OperationNameType;
   run: (adapter: SeedGraphAdapter, bucketKey: string, id: string) => unknown;
 };
 
 /** Every entry point that takes a bucket key and the id of an entity. */
 const entityCalls: EntityCall[] = [
   {
-    name: 'crud.create',
+    name: OperationName.CRUD_CREATE,
     run: (adapter, bucketKey, id) =>
       adapter.crud.create({ bucketKey, id, entity: { title: 'x' } })
   },
   {
-    name: 'crud.read',
+    name: OperationName.CRUD_READ,
     run: (adapter, bucketKey, id) => adapter.crud.read({ bucketKey, id })
   },
   {
-    name: 'crud.update',
+    name: OperationName.CRUD_UPDATE,
     run: (adapter, bucketKey, id) =>
       adapter.crud.update({ bucketKey, id, partial: { title: 'x' } })
   },
   {
-    name: 'crud.upsert',
+    name: OperationName.CRUD_UPSERT,
     run: (adapter, bucketKey, id) =>
       adapter.crud.upsert({ bucketKey, id, partial: { title: 'x' } })
   },
   {
-    name: 'crud.remove',
+    name: OperationName.CRUD_REMOVE,
     run: (adapter, bucketKey, id) => adapter.crud.remove({ bucketKey, id })
   },
   {
-    name: 'relationOps.appendIds',
+    name: OperationName.RELATION_OPS_APPEND_IDS,
     run: (adapter, bucketKey, id) =>
       adapter.relationOps.appendIds({
         bucketKey,
@@ -100,13 +107,24 @@ const entityCalls: EntityCall[] = [
 describe('the id of an entity at the adapter entry points', () => {
   test.for(entityCalls)(
     '[$name] rejects an id that is not a string',
-    ({ run }) => {
+    ({ name, run }) => {
       const { adapter, events, snapshot } = createSeededAdapter();
       const before = snapshot();
+      const reported = watchErrors();
 
-      expect(() => run(adapter, 'posts', untyped(7))).toThrow(
-        new TypeError('Entity "posts": the id must be a string, got number.')
-      );
+      expect(run(adapter, 'posts', untyped(7))).toBeUndefined();
+      expect(reported).toEqual([
+        {
+          operation: name,
+          message:
+            'Bucket "posts": the id must be a non-empty string, got number.',
+          details: {
+            code: InputErrorCode.ID_NOT_VALID,
+            bucket: 'posts',
+            found: 'number'
+          }
+        }
+      ]);
 
       expect(snapshot()).toEqual(before);
       expect(events).toEqual([]);
@@ -115,13 +133,24 @@ describe('the id of an entity at the adapter entry points', () => {
 
   test.for(entityCalls)(
     '[$name] rejects the empty string as an id',
-    ({ run }) => {
+    ({ name, run }) => {
       const { adapter, events, snapshot } = createSeededAdapter();
       const before = snapshot();
+      const reported = watchErrors();
 
-      expect(() => run(adapter, 'posts', '')).toThrow(
-        new TypeError('Entity "posts": the id must not be an empty string.')
-      );
+      expect(run(adapter, 'posts', '')).toBeUndefined();
+      expect(reported).toEqual([
+        {
+          operation: name,
+          message:
+            'Bucket "posts": the id must be a non-empty string, got an empty string.',
+          details: {
+            code: InputErrorCode.ID_NOT_VALID,
+            bucket: 'posts',
+            found: 'an empty string'
+          }
+        }
+      ]);
 
       expect(snapshot()).toEqual(before);
       expect(events).toEqual([]);
@@ -133,6 +162,9 @@ type RejectedIds = {
   id: string;
   ids: readonly unknown[];
   message: string;
+  /** Where the first rejected entry sits, and what it is. */
+  index: number;
+  found: string;
 };
 
 const rejectedIdLists: RejectedIds[] = [
@@ -140,19 +172,23 @@ const rejectedIdLists: RejectedIds[] = [
     id: 'a number',
     ids: ['c2', 7],
     message:
-      'Entity "posts": the list "comments" must hold string ids, got number at index 1.'
+      'Bucket "posts", list "comments", index 1: the entry must be a non-empty string, got number.',
+    index: 1,
+    found: 'number'
   },
   {
     id: 'the empty string',
     ids: ['c2', 'c3', ''],
     message:
-      'Entity "posts": the list "comments" must hold string ids, got an empty string at index 2.'
+      'Bucket "posts", list "comments", index 2: the entry must be a non-empty string, got an empty string.',
+    index: 2,
+    found: 'an empty string'
   }
 ];
 
 type RelationWrite = {
   name: string;
-  run: (adapter: SeedGraphAdapter, ids: string[]) => boolean;
+  run: (adapter: SeedGraphAdapter, ids: string[]) => boolean | undefined;
 };
 
 /** Every relation operation, each writing to the comments of posts/p1. */
@@ -177,13 +213,26 @@ describe('the ids handed to a relation operation', () => {
   for (const { name, run } of relationWrites) {
     test.for(rejectedIdLists)(
       `[${name}] rejects a list that holds $id`,
-      ({ ids, message }) => {
+      ({ ids, message, index, found }) => {
         const { adapter, events, snapshot } = createSeededAdapter();
         const before = snapshot();
+        const reported = watchErrors();
 
-        expect(() => run(adapter, untypedIds(ids))).toThrow(
-          new TypeError(message)
-        );
+        expect(run(adapter, untypedIds(ids))).toBeUndefined();
+        expect(reported).toEqual([
+          {
+            operation: `relationOps.${name}`,
+            message,
+            details: {
+              code: InputErrorCode.LIST_HOLDS_NON_ID,
+              bucket: 'posts',
+              list: 'comments',
+              index,
+              found,
+              ids
+            }
+          }
+        ]);
 
         expect(snapshot()).toEqual(before);
         expect(events).toEqual([]);
@@ -193,15 +242,18 @@ describe('the ids handed to a relation operation', () => {
 });
 
 describe('a bucket the schema does not describe', () => {
-  const unknownBucket = new TypeError(
-    'Bucket "drafts": the schema does not describe this bucket.'
-  );
+  const unknownBucket = {
+    message: 'Bucket "drafts": the schema must describe the bucket.',
+    details: { code: InputErrorCode.BUCKET_NOT_DESCRIBED, bucket: 'drafts' }
+  };
 
-  test.for(entityCalls)('[$name] rejects it', ({ run }) => {
+  test.for(entityCalls)('[$name] rejects it', ({ name, run }) => {
     const { adapter, events, snapshot } = createSeededAdapter();
     const before = snapshot();
+    const reported = watchErrors();
 
-    expect(() => run(adapter, 'drafts', 'd1')).toThrow(unknownBucket);
+    expect(run(adapter, 'drafts', 'd1')).toBeUndefined();
+    expect(reported).toEqual([{ operation: name, ...unknownBucket }]);
 
     expect(snapshot()).toEqual(before);
     expect(adapter.query.bucket('drafts').idList()).toEqual([]);
@@ -211,8 +263,9 @@ describe('a bucket the schema does not describe', () => {
   test('[ingestPayload] rejects it and stores nothing of the payload', () => {
     const { adapter, events, snapshot } = createSeededAdapter();
     const before = snapshot();
+    const reported = watchErrors();
 
-    expect(() =>
+    expect(
       adapter.ingestPayload({
         entities: {
           // A described bucket first: it must not be stored either.
@@ -221,7 +274,10 @@ describe('a bucket the schema does not describe', () => {
         },
         result: 'p9'
       })
-    ).toThrow(unknownBucket);
+    ).toBeUndefined();
+    expect(reported).toEqual([
+      { operation: OperationName.INGEST_PAYLOAD, ...unknownBucket }
+    ]);
 
     expect(snapshot()).toEqual(before);
     expect(adapter.query.bucket('drafts').idList()).toEqual([]);
@@ -235,6 +291,7 @@ type RejectedEntity = {
   key: string;
   entity: Record<string, unknown>;
   message: string;
+  details: ErrorDetails;
 };
 
 const rejectedPayloadEntities: RejectedEntity[] = [
@@ -242,38 +299,68 @@ const rejectedPayloadEntities: RejectedEntity[] = [
     id: 'an id that is a number',
     key: '7',
     entity: { id: 7, title: 'Post 7', comments: [] },
-    message: 'Entity "posts": the id must be a string, got number.'
+    message: 'Bucket "posts": the id must be a non-empty string, got number.',
+    details: {
+      code: InputErrorCode.ID_NOT_VALID,
+      bucket: 'posts',
+      found: 'number',
+      entity: { id: 7, title: 'Post 7', comments: [] }
+    }
   },
   {
     id: 'an id that differs from its key',
     key: 'p9',
     entity: { id: 'p8', title: 'Post 9', comments: [] },
-    message: 'Entity "posts": the id "p8" does not match its key "p9".'
+    message:
+      'Bucket "posts", key "p9": the id of the entity must equal its key, got "p8".',
+    details: {
+      code: InputErrorCode.ID_DIFFERS_FROM_KEY,
+      bucket: 'posts',
+      key: 'p9',
+      id: 'p8',
+      entity: { id: 'p8', title: 'Post 9', comments: [] }
+    }
   },
   {
     id: 'a declared list that holds a number',
     key: 'p9',
     entity: { id: 'p9', title: 'Post 9', comments: ['c1', 7] },
     message:
-      'Entity "posts": the list "comments" must hold string ids, got number at index 1.'
+      'Bucket "posts", list "comments", index 1: the entry must be a non-empty string, got number.',
+    details: {
+      code: InputErrorCode.LIST_HOLDS_NON_ID,
+      bucket: 'posts',
+      list: 'comments',
+      index: 1,
+      found: 'number',
+      ids: ['c1', 7]
+    }
   },
   {
     id: 'a declared list that is a single id',
     key: 'p9',
     entity: { id: 'p9', title: 'Post 9', comments: 'c1' },
     message:
-      'Entity "posts": the list "comments" must be a list of string ids, got string.'
+      'Bucket "posts", list "comments": the value must be a list of string ids, got string.',
+    details: {
+      code: InputErrorCode.LIST_NOT_A_LIST,
+      bucket: 'posts',
+      list: 'comments',
+      found: 'string',
+      value: 'c1'
+    }
   }
 ];
 
 describe('the entities of an ingested payload', () => {
   test.for(rejectedPayloadEntities)(
     'rejects $id and stores nothing of the payload',
-    ({ key, entity, message }) => {
+    ({ key, entity, message, details }) => {
       const { adapter, events, snapshot } = createSeededAdapter();
       const before = snapshot();
+      const reported = watchErrors();
 
-      expect(() =>
+      expect(
         adapter.ingestPayload({
           entities: {
             // Valid entities before the faulty one: not stored either.
@@ -285,7 +372,10 @@ describe('the entities of an ingested payload', () => {
           },
           result: 'p8'
         })
-      ).toThrow(new TypeError(message));
+      ).toBeUndefined();
+      expect(reported).toEqual([
+        { operation: OperationName.INGEST_PAYLOAD, message, details }
+      ]);
 
       expect(snapshot()).toEqual(before);
       expect(events).toEqual([]);
@@ -321,6 +411,7 @@ type RejectedPartial = {
   id: string;
   partial: Record<string, unknown>;
   message: string;
+  details: ErrorDetails;
 };
 
 const rejectedPartials: RejectedPartial[] = [
@@ -328,18 +419,34 @@ const rejectedPartials: RejectedPartial[] = [
     id: 'a declared list that holds a number',
     partial: { comments: ['c1', 7] },
     message:
-      'Entity "posts": the list "comments" must hold string ids, got number at index 1.'
+      'Bucket "posts", list "comments", index 1: the entry must be a non-empty string, got number.',
+    details: {
+      code: InputErrorCode.LIST_HOLDS_NON_ID,
+      bucket: 'posts',
+      list: 'comments',
+      index: 1,
+      found: 'number',
+      ids: ['c1', 7]
+    }
   },
   {
     id: 'a declared list that is a single id',
     partial: { comments: 'c1' },
     message:
-      'Entity "posts": the list "comments" must be a list of string ids, got string.'
+      'Bucket "posts", list "comments": the value must be a list of string ids, got string.',
+    details: {
+      code: InputErrorCode.LIST_NOT_A_LIST,
+      bucket: 'posts',
+      list: 'comments',
+      found: 'string',
+      value: 'c1'
+    }
   }
 ];
 
 type PartialWrite = {
   name: string;
+  operation: OperationNameType;
   /** The id of the post the write targets. */
   postId: string;
   run: (
@@ -353,6 +460,7 @@ type PartialWrite = {
 const partialWrites: PartialWrite[] = [
   {
     name: 'crud.create of a new entity',
+    operation: OperationName.CRUD_CREATE,
     postId: 'p9',
     run: (adapter, id, entity) =>
       adapter.crud.create({ bucketKey: 'posts', id, entity })
@@ -360,16 +468,16 @@ const partialWrites: PartialWrite[] = [
 ];
 
 describe('the record handed to a CRUD write', () => {
-  for (const { name, postId, run } of partialWrites) {
+  for (const { name, operation, postId, run } of partialWrites) {
     test.for(rejectedPartials)(
       `[${name}] rejects $id`,
-      ({ partial, message }) => {
+      ({ partial, message, details }) => {
         const { adapter, events, snapshot } = createSeededAdapter();
         const before = snapshot();
+        const reported = watchErrors();
 
-        expect(() => run(adapter, postId, partial)).toThrow(
-          new TypeError(message)
-        );
+        expect(run(adapter, postId, partial)).toBeUndefined();
+        expect(reported).toEqual([{ operation, message, details }]);
 
         // Nothing is left behind, not even an empty new entity.
         expect(snapshot()).toEqual(before);

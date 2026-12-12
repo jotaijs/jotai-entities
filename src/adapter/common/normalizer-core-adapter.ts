@@ -322,7 +322,7 @@ const prepareEntityWrite = (
  *   and the `result`.
  * @returns `true` when entities or the result were written, `false` when
  *   everything was already stored.
- * @throws {TypeError} When the payload breaks an input rule.
+ * @throws {EntitiesError} When the payload breaks an input rule.
  *
  * @example
  * // stored: posts/p1 = { id: 'p1', title: 'Post 1', comments: ['c1'] }

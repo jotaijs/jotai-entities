@@ -9,6 +9,12 @@ import type {
 } from './types';
 
 import { walkEntity } from './entity-walk';
+import {
+  EntitiesError,
+  InputErrorCode,
+  OperationName,
+  runOperation
+} from './errors';
 import type { EntityWalk, OpenedEntity } from './entity-walk';
 import { PlanKind, prepareSchemasOf } from './schema-plan';
 import type { PlanField, PlanNode } from './schema-plan';
@@ -23,6 +29,7 @@ import type {
 import type { NormalizeVisits } from './visit-cache';
 import { mergeEntityRecord } from '../merge-v2';
 import { isRecord } from '../utils/guards';
+import { describeValueKind } from '../utils/type-utils';
 
 /**
  * Merges a later copy of an entity into the one already stored under its id.
@@ -134,14 +141,15 @@ export class Normalizer implements EntityWalk<object, EntityId> {
    * @param input The entity as it appears in the input.
    * @param schema The entity schema it was reached through.
    * @returns The copy and the id.
-   * @throws {TypeError} When the object has no id, or one that is not a
+   * @throws {EntitiesError} When the object has no id, or one that is not a
    *   non-empty string.
    *
    * @example
    * openEntity({ id: 'c1', body: 'First' }, commentSchema);
    * // { copy: { id: 'c1', body: 'First' }, remembered: 'c1' }
    * openEntity({ body: 'no id' }, commentSchema);
-   * // TypeError: Entity "comments": the id must be a string, got undefined.
+   * // EntitiesError: Bucket "comments": the id must be a non-empty string, got
+   * // undefined.
    */
   openEntity(input: object, schema: EntitySchemaNode): OpenedEntity<EntityId> {
     const id = schema.getId(input);
@@ -402,8 +410,8 @@ type NormalizedOutput = {
  *   entity schema, a list `[post]`, or a plain object of schemas.
  * @returns The result and the buckets, typed from the input and the
  *   schema.
- * @throws {Error} When the input is not an object.
- * @throws {TypeError} When an entity has no id.
+ *   `undefined` when the input is not an object, or an entity has no id:
+ *   the error is reported on the console, and nothing is thrown.
  *
  * @example
  * type User = { id: string; name: string };
@@ -457,7 +465,7 @@ type NormalizedOutput = {
 export function normalize<
   I extends object & ExtractInputType<S>,
   S extends SchemaNode
->(input: I, schema: S): NormalizedData<I, S>;
+>(input: I, schema: S): NormalizedData<I, S> | undefined;
 /**
  * Normalizes an input along a schema of the builder notation: every
  * entity is stored once, in the bucket of its schema, and every relation
@@ -483,8 +491,8 @@ export function normalize<
  *   builder: an entity schema, a list `listOf(post)`, or a plain object.
  * @returns The result in the id form of the schema, and the buckets the
  *   schema writes.
- * @throws {Error} When the input is not an object.
- * @throws {TypeError} When an entity has no id.
+ *   `undefined` when the input is not an object, or an entity has no id:
+ *   the error is reported on the console, and nothing is thrown.
  *
  * @example
  * // `schema` and `listOf` are the ones of `typed-walk.ts`.
@@ -544,7 +552,7 @@ export function normalize<
 >(
   input: NestedForm<F>,
   schema: BuilderSchema<F, ReachedEntities, WrittenEntities>
-): { result: IdForm<F>; entities: WrittenEntities };
+): { result: IdForm<F>; entities: WrittenEntities } | undefined;
 /**
  * The body of `normalize`, for both notations.
  *
@@ -563,34 +571,35 @@ export function normalize<
  * @param schema - A schema of either notation.
  * @returns The result and the buckets as the walk has them: buckets of
  *   objects, and a result that is `unknown`.
- * @throws {Error} When the input is not an object.
- * @throws {TypeError} When an entity has no id.
+ *   `undefined` when the input is not an object, or an entity has no id:
+ *   the error is reported on the console, and nothing is thrown.
  */
 export function normalize(
   input: unknown,
   schema: SchemaNode | SomeBuilderSchema
-): NormalizedOutput {
-  // The plan of the root schema.
-  // 1. Builder notation, `listOf(post)`: the schema carries its plan.
-  // 2. Literal notation, `[post]`: the plan is worked out at first use
-  //    and kept with the schema, and nothing is compiled from the second
-  //    call on.
-  const root = isBuilderSchema(schema)
-    ? schema.node()
-    : prepareSchemasOf(schema);
+): NormalizedOutput | undefined {
+  return runOperation(OperationName.NORMALIZE, () => {
+    // The plan of the root schema.
+    // 1. Builder notation, `listOf(post)`: the schema carries its plan.
+    // 2. Literal notation, `[post]`: the plan is worked out at first use
+    //    and kept with the schema, and nothing is compiled from the second
+    //    call on.
+    const root = isBuilderSchema(schema)
+      ? schema.node()
+      : prepareSchemasOf(schema);
 
-  if (!input || typeof input !== 'object') {
-    throw new Error(
-      `Unexpected input given to normalize. Expected type to be "object", found "${
-        input === null ? 'null' : typeof input
-      }".`
-    );
-  }
+    if (!input || typeof input !== 'object') {
+      throw new EntitiesError({
+        code: InputErrorCode.INPUT_NOT_AN_OBJECT,
+        found: describeValueKind(input)
+      });
+    }
 
-  // Every call has a walk of its own: its own buckets and its own memory
-  // of visits.
-  const walker = new Normalizer();
-  const result = walker.follow(input, root);
+    // Every call has a walk of its own: its own buckets and its own memory
+    // of visits.
+    const walker = new Normalizer();
+    const result = walker.follow(input, root);
 
-  return { entities: walker.entities, result };
+    return { entities: walker.entities, result };
+  });
 }

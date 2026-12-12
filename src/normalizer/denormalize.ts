@@ -1,5 +1,4 @@
 import type {
-  DenormalizedResult,
   EntityFields,
   EntityId,
   Entities,
@@ -11,6 +10,13 @@ import type {
 } from './types';
 
 import { walkEntity } from './entity-walk';
+import {
+  EntitiesError,
+  InputErrorCode,
+  LookupErrorCode,
+  OperationName,
+  runOperation
+} from './errors';
 import type { EntityWalk, OpenedEntity } from './entity-walk';
 import { PlanKind, prepareSchemasOf } from './schema-plan';
 import type { PlanField, PlanNode } from './schema-plan';
@@ -25,6 +31,7 @@ import type {
 import { isEntityId } from './utils';
 import type { DenormalizeVisits } from './visit-cache';
 import { isArray, isRecord } from '../utils/guards';
+import { describeValueKind } from '../utils/type-utils';
 
 // ============================================================================
 // DENORMALIZER CLASS (Strictly Typed, Non-Generic)
@@ -84,7 +91,10 @@ export class Denormalizer implements EntityWalk<EntityId, EntityFields> {
 
   constructor(entities: Entities) {
     if (!entities) {
-      throw new Error('Entities must be provided.');
+      throw new EntitiesError({
+        code: InputErrorCode.ENTITIES_NOT_VALID,
+        found: describeValueKind(entities)
+      });
     }
     this.entities = entities;
   }
@@ -100,16 +110,15 @@ export class Denormalizer implements EntityWalk<EntityId, EntityFields> {
    * Opens a stored entity: fetches it and makes the copy whose relation
    * fields the walk turns back into entities.
    *
-   * 1. An entity that is not stored is replaced by the schema's `fallback`.
-   *    Without a fallback the branch ends, and `undefined` stands in for
-   *    the entity.
+   * 1. An id that is not stored is an error.
    * 2. The copy is new, so that the stored entity is not written to.
    * 3. What is remembered for the id is the copy itself. A relation that
    *    leads back to this entity gets that same object.
    *
    * @param id The id of the entity.
    * @param schema The entity schema it was reached through.
-   * @returns The copy, or `undefined` when nothing is stored.
+   * @returns The copy, or `undefined` when what is stored is not an entity.
+   * @throws {EntitiesError} When an id is not stored.
    *
    * @example
    * // stored: comments.c1 = { id: 'c1', body: 'First', author: 'u1' }
@@ -117,22 +126,30 @@ export class Denormalizer implements EntityWalk<EntityId, EntityFields> {
    * // { copy: sameObject, remembered: sameObject }
    * //   with sameObject = { id: 'c1', body: 'First', author: 'u1' }
    * openEntity('missing', commentSchema);
-   * // undefined
+   * // EntitiesError: Bucket "comments", id "missing": the id must name a
+   * // stored entity.
    */
   openEntity(
     id: EntityId,
     schema: EntitySchemaNode
   ): OpenedEntity<EntityFields> | undefined {
     const stored = this.getEntity(id, schema);
-    const entity = stored === undefined ? schema.fallback(id) : stored;
 
-    // RECURSION ENDS: the entity is not stored and the schema has no
-    // fallback.
-    if (!isRecord(entity)) {
+    // A missing entity is an error on reading, in both notations.
+    if (stored === undefined) {
+      throw new EntitiesError({
+        code: LookupErrorCode.NOT_STORED,
+        bucket: schema.key,
+        id
+      });
+    }
+
+    // RECURSION ENDS: what is stored is not an entity.
+    if (!isRecord(stored)) {
       return undefined;
     }
 
-    const entityCopy: EntityFields = { ...entity };
+    const entityCopy: EntityFields = { ...stored };
 
     return { copy: entityCopy, remembered: entityCopy };
   }
@@ -171,7 +188,8 @@ export class Denormalizer implements EntityWalk<EntityId, EntityFields> {
    * follow(null, { kind: 'entity', target: user });
    * // null
    * follow(['u1', 'gone'], { kind: 'entityList', target: user });
-   * // [{ id: 'u1', name: 'Ada' }, undefined]
+   * // EntitiesError: Bucket "users", id "gone": the id must name a stored
+   * // entity.
    */
   follow(input: unknown, node: PlanNode): unknown {
     switch (node.kind) {
@@ -202,7 +220,7 @@ export class Denormalizer implements EntityWalk<EntityId, EntityFields> {
    *
    * 1. A value that is not a list is left as it is.
    * 2. An element that is not an id is left as it is.
-   * 3. An id that is not stored gives `undefined` at its place.
+   * 3. An id that is not stored is an error.
    *
    * @param input The value declared to be a list of ids.
    * @param target The schema of the entities.
@@ -211,7 +229,8 @@ export class Denormalizer implements EntityWalk<EntityId, EntityFields> {
    * @example
    * // stored: tags.t1 = { id: 't1' }
    * followEntityList(['t1', 'gone'], tag);
-   * // [{ id: 't1' }, undefined]
+   * // EntitiesError: Bucket "tags", id "gone": the id must name a stored
+   * // entity.
    * followEntityList(null, tag);
    * // null
    */
@@ -327,8 +346,10 @@ export class Denormalizer implements EntityWalk<EntityId, EntityFields> {
  * Denormalizes a result along a schema of the literal notation: every id
  * is exchanged for its entity, read from the buckets.
  *
- * 1. {@link DenormalizedResult} describes the result for the root schema.
- * 2. An id that is not stored gives `undefined` in its place.
+ * 1. The result is typed from the type of the schema:
+ *    `ExtractInputType<S>`. That type is stated, and the compiler does
+ *    not check it. See the summary above the three declarations.
+ * 2. An id that is not stored is an error.
  * 3. The schema is prepared at its first use (`prepareSchemasOf`): every
  *    schema it reaches is locked, and nothing is compiled from the
  *    second call on.
@@ -343,8 +364,9 @@ export class Denormalizer implements EntityWalk<EntityId, EntityFields> {
  * @param schema - The schema that describes it, written as a literal: an
  *   entity schema, a list `[post]`, or a plain object of schemas.
  * @param entities - The buckets to read from.
- * @returns The nested data, or `undefined` if the root entity id is missing.
- * @throws {Error} When no buckets are handed in.
+ * @returns The nested data, typed from the schema.
+ *   `undefined` when no buckets are handed in, or an id is not stored: the
+ *   error is reported on the console, and nothing is thrown.
  *
  * @example
  * type User = { id: string; name: string };
@@ -397,7 +419,7 @@ export function denormalize<S extends SchemaNode>(
   input: NormalizedResult<ExtractInputType<S>, S>,
   schema: S,
   entities: NormalizedEntities<S>
-): DenormalizedResult<S>;
+): ExtractInputType<S> | undefined;
 /**
  * Denormalizes a result along a schema of the builder notation: every id
  * is exchanged for its entity, read from the buckets.
@@ -405,8 +427,7 @@ export function denormalize<S extends SchemaNode>(
  * 1. The result is typed by the calls of the builder: the nested form of
  *    the schema. That type is stated, and the compiler does not check
  *    it. See the summary above the three declarations.
- * 2. An id that is not stored is an error. See `createTarget` in
- *    `typed-walk.ts`.
+ * 2. An id that is not stored is an error.
  * 3. The buckets are tested before the walk reads them: they have to be
  *    an object of objects.
  * 4. The schema carries its plan (`node`). Nothing is prepared.
@@ -422,8 +443,9 @@ export function denormalize<S extends SchemaNode>(
  * @param entities - The buckets to read from: the buckets the schema
  *   reaches.
  * @returns The nested data, in the nested form of the schema.
- * @throws {TypeError} When the buckets are not buckets of entities, or
- *   when an id is not stored.
+ *   `undefined` when the buckets are not buckets of entities, or an id is
+ *   not stored: the error is reported on the console, and nothing is
+ *   thrown.
  *
  * @example
  * // `schema` and `listOf` are the ones of `typed-walk.ts`.
@@ -478,7 +500,7 @@ export function denormalize<F extends Forms, ReachedEntities>(
   input: IdForm<F>,
   schema: BuilderSchema<F, ReachedEntities>,
   entities: ReachedEntities
-): NestedForm<F>;
+): NestedForm<F> | undefined;
 /**
  * The body of `denormalize`, for both notations.
  *
@@ -497,33 +519,36 @@ export function denormalize<F extends Forms, ReachedEntities>(
  * @param schema - A schema of either notation.
  * @param entities - The buckets to read from.
  * @returns The nested data as the walk has it: `unknown`.
- * @throws {Error} When no buckets are handed in.
- * @throws {TypeError} With a builder schema: when the buckets are not
- *   buckets of entities, or when an id is not stored.
+ *   `undefined` when no buckets are handed in, when an id is not stored,
+ *   or, with a builder schema, when the buckets are not buckets of
+ *   entities: the error is reported on the console, and nothing is thrown.
  */
 export function denormalize(
   input: unknown,
   schema: SchemaNode | SomeBuilderSchema,
   entities: Entities
 ): unknown {
-  if (isBuilderSchema(schema) && !isEntities(entities)) {
-    throw new TypeError(
-      'denormalize: the entities are not buckets of entities.'
-    );
-  }
+  return runOperation(OperationName.DENORMALIZE, () => {
+    if (isBuilderSchema(schema) && !isEntities(entities)) {
+      throw new EntitiesError({
+        code: InputErrorCode.ENTITIES_NOT_VALID,
+        found: describeValueKind(entities)
+      });
+    }
 
-  // The plan of the root schema.
-  // 1. Builder notation, `listOf(post)`: the schema carries its plan.
-  // 2. Literal notation, `[post]`: the plan is worked out at first use
-  //    and kept with the schema, and nothing is compiled from the second
-  //    call on.
-  const root = isBuilderSchema(schema)
-    ? schema.node()
-    : prepareSchemasOf(schema);
+    // The plan of the root schema.
+    // 1. Builder notation, `listOf(post)`: the schema carries its plan.
+    // 2. Literal notation, `[post]`: the plan is worked out at first use
+    //    and kept with the schema, and nothing is compiled from the second
+    //    call on.
+    const root = isBuilderSchema(schema)
+      ? schema.node()
+      : prepareSchemasOf(schema);
 
-  // Every call has a walk of its own: its own memory of visits.
-  const walker = new Denormalizer(entities);
-  const result = walker.follow(input, root);
+    // Every call has a walk of its own: its own memory of visits.
+    const walker = new Denormalizer(entities);
+    const result = walker.follow(input, root);
 
-  return result;
+    return result;
+  });
 }

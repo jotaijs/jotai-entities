@@ -1,4 +1,4 @@
-import { describe, expect, expectTypeOf, test, vi } from 'vitest';
+import { assert, describe, expect, expectTypeOf, test, vi } from 'vitest';
 import { atom, createStore, type Atom } from 'jotai/vanilla';
 import { createSchemaBoundGraphAdapter } from '../../../adapter';
 import {
@@ -190,6 +190,7 @@ describe('what an ingest of a bound adapter hands back', () => {
     });
 
     const ingested = bound.ingest([createPost('p1')]);
+    assert.isDefined(ingested);
 
     expect(ingested.result).toEqual(['p1']);
     expect(ingested.entities.posts).toEqual({

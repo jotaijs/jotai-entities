@@ -208,25 +208,25 @@ export type GraphRelationOpsApi<
    */
   appendIds: <K extends GraphBucketKey<TBuckets>>(
     input: GraphRelationIdsWriteInput<TBuckets, K>
-  ) => boolean;
+  ) => boolean | undefined;
   /**
    * Prepend unique ids while preserving deterministic order.
    */
   prependIds: <K extends GraphBucketKey<TBuckets>>(
     input: GraphRelationIdsWriteInput<TBuckets, K>
-  ) => boolean;
+  ) => boolean | undefined;
   /**
    * Remove ids from a relation id list.
    */
   removeIds: <K extends GraphBucketKey<TBuckets>>(
     input: GraphRelationIdsWriteInput<TBuckets, K>
-  ) => boolean;
+  ) => boolean | undefined;
   /**
    * Replace full relation id list.
    */
   replaceIds: <K extends GraphBucketKey<TBuckets>>(
     input: GraphRelationIdsWriteInput<TBuckets, K>
-  ) => boolean;
+  ) => boolean | undefined;
 };
 
 /**

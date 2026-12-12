@@ -1,4 +1,4 @@
-import { describe, expect, expectTypeOf, test } from 'vitest';
+import { assert, describe, expect, expectTypeOf, test } from 'vitest';
 import { createStore } from 'jotai/vanilla';
 import { createSchemaBoundGraphAdapter } from '../../adapter';
 import { schema } from '../../normalizer';
@@ -38,6 +38,7 @@ describe('adapter typing', () => {
     });
 
     const normalized = bound.ingest([createPost()]);
+    assert.isDefined(normalized);
     const posts = bound.graph.query.bucket('posts');
 
     expectTypeOf(normalized.result).toEqualTypeOf<string[]>();

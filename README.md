@@ -343,7 +343,6 @@ duplicates included.
 | a relation of the wrong kind | does not compile, at the schema | does not compile, at the first use |
 | a circle | `define`, before the first use | `entityWithSelf`, when the schema is created |
 | the data `normalize` takes when you call it on its own, from `jotai-entities` | any object | the whole declared type |
-| `denormalize` with an id that is not among the entities | `undefined` in its place | a `TypeError` |
 | the name of the bucket map, for `LinkedAtomOf` | `GraphBucketMapFromSchema<[typeof post]>` | none yet, see [Name the types](#name-the-types) |
 
 ## The literal notation
@@ -383,8 +382,8 @@ back is added afterwards, with `define`.
 **Complete a schema before you use it.** `define` is for the time before
 the first use: before an adapter is created over the schema, and before
 the first `normalize` or `denormalize` with a schema that reaches it.
-Afterwards a `define` that adds, removes or re-points a relation throws a
-`TypeError` and changes nothing; one that repeats the relations passes.
+Afterwards a `define` that adds, removes or re-points a relation throws an
+`Error` and changes nothing; one that repeats the relations passes.
 
 ### Bind a literal schema to the adapter
 
@@ -561,10 +560,15 @@ the schema does not describe is refused (see [Errors](#errors)).
 ## Load data
 
 ```ts
-const { result, entities, resultAtom } = adapter.ingest(postsFromServer);
-// result     => ['p1', 'p2']        the ids, in the order of the data
-// entities   => { posts: { p1: … }, comments: { … }, users: { … } }
-// resultAtom => an atom of the ids, to read in a component
+const loaded = adapter.ingest(postsFromServer);
+// loaded => undefined when the data breaks a rule, see Errors
+
+if (loaded) {
+  const { result, entities, resultAtom } = loaded;
+  // result     => ['p1', 'p2']        the ids, in the order of the data
+  // entities   => { posts: { p1: … }, comments: { … }, users: { … } }
+  // resultAtom => an atom of the ids, to read in a component
+}
 ```
 
 `result` is a snapshot of this call. `resultAtom` is the adapter's one result
@@ -895,7 +899,8 @@ Whether it was carried out:
 - `false` says the call was not carried out. Nothing was written.
 - The answer does not say whether stored data changed. A write equal to what
   is stored is carried out and answers `true`, and nothing renders again.
-- A call that breaks an input rule throws, see [Errors](#errors).
+- A call that breaks an input rule answers `undefined`, see
+  [Errors](#errors).
 
 ### What a write re-renders
 
@@ -912,28 +917,84 @@ id that is there already.
 
 ## Errors
 
-Input that cannot be right is not repaired and not ignored. The call throws a
-`TypeError`, and the store is left exactly as it was.
+The library tells two kinds of error apart and treats them differently on
+purpose.
 
-| What you passed | Thrown by | Message |
-| --- | --- | --- |
-| an id that is not a string | `ingest`, `normalize`, `crud`, `relationOps` | `Entity "posts": the id must be a string, got number.` |
-| the empty string as an id | same | `Entity "posts": the id must not be an empty string.` |
-| an object without an `id` where the schema says an entity belongs | `ingest`, `normalize` | `Entity "users": the id must be a string, got undefined.` |
-| a bucket the schema does not describe | `ingestPayload`, `crud`, `relationOps` | `Bucket "drafts": the schema does not describe this bucket.` |
-| an entry of `ids` that is not a string with content | `relationOps` | `Entity "posts": the list "comments" must hold string ids, got number at index 1.` |
-| a list relation that is not a list of string ids | `ingestPayload`, `crud` | same, or `Entity "posts": the list "comments" must be a list of string ids, got string.` |
-| an entity whose `id` differs from the key it sits under | `ingestPayload` | `Entity "posts": the id "p8" does not match its key "p9".` |
-| a record whose `id` differs from the id of the call | `crud` | `Entity "posts": the id "p2" of the record does not match the id "p1" of the call.` |
-| a `define` that changes the relations of a schema already in use | `define` | `Bucket "posts": its definition is locked, because the schema is in use (added: "comments"). Define all relations before the schema is first used.` |
+### Errors in data are reported, not thrown
+
+Data comes from outside your code: a server, a form, parsed JSON. It can be
+wrong while your code is right, and the compiler never sees it. So one faulty
+payload does not stop your app.
+
+Input that cannot be right is not repaired and not ignored. The call returns
+`undefined`, the store is left exactly as it was, and the library reports the
+error on the console. Nothing is thrown into your code.
+
+```ts
+const updated = graph.crud.update({
+  bucketKey: 'posts',
+  id: 'p1',
+  partial: { id: 'p2', title: 'New title' } // another id than the call's
+});
+// updated => undefined, and nothing was written
+
+// On the console:
+//
+// [jotai-entities] crud.update: Bucket "posts", id "p1": the id of the record must equal the id of the call, got "p2".
+// ┌───────────┬─────────────────────┐
+// │ (index)   │ Values              │
+// ├───────────┼─────────────────────┤
+// │ operation │ 'crud.update'       │
+// │ code      │ 'idDiffersFromCall' │
+// │ bucket    │ 'posts'             │
+// │ id        │ 'p1'                │
+// └───────────┴─────────────────────┘
+// record: { id: 'p2', title: 'New title' }
+```
+
+The report is a line with the operation and the message, a table of the
+details, and below it the data the check looked at. The code in the table is
+one of these:
+
+| What you passed | Reported for | Code | Message |
+| --- | --- | --- | --- |
+| an id that is not a string | `ingest`, `normalize`, `crud`, `relationOps` | `idNotValid` | `Bucket "posts": the id must be a non-empty string, got number.` |
+| the empty string as an id | same | `idNotValid` | `Bucket "posts": the id must be a non-empty string, got an empty string.` |
+| an object without an `id` where the schema says an entity belongs | `ingest`, `normalize` | `idNotValid` | `Bucket "users": the id must be a non-empty string, got undefined.` |
+| data that is not an object or a list | `ingest`, `normalize` | `inputNotAnObject` | `The input must be an object, got number.` |
+| entities that are missing, or are not an object of buckets | `denormalize` | `entitiesNotValid` | `The entities must be buckets of entities, got undefined.` |
+| a bucket the schema does not describe | `ingestPayload`, `crud`, `relationOps` | `bucketNotDescribed` | `Bucket "drafts": the schema must describe the bucket.` |
+| an entry of `ids` that is not a string with content | `relationOps` | `listHoldsNonId` | `Bucket "posts", list "comments", index 1: the entry must be a non-empty string, got number.` |
+| a list relation that is not a list of string ids | `ingestPayload`, `crud` | `listHoldsNonId`, or `listNotAList` | same, or `Bucket "posts", list "comments": the value must be a list of string ids, got string.` |
+| an entity whose `id` differs from the key it sits under | `ingestPayload` | `idDiffersFromKey` | `Bucket "posts", key "p9": the id of the entity must equal its key, got "p8".` |
+| a record whose `id` differs from the id of the call | `crud` | `idDiffersFromCall` | `Bucket "posts", id "p1": the id of the record must equal the id of the call, got "p2".` |
+| an id that is not stored | `denormalize` | `notStored` | `Bucket "users", id "u9": the id must name a stored entity.` |
 
 - A load is all or nothing: one faulty entity, and nothing of that payload is
   stored.
+- `denormalize` is all or nothing too: one id that is not stored, and the
+  call returns `undefined`. The first such id is the one reported.
 - A list relation that is missing or `null` is fine: the entity then has no
   such list.
-- Reading never throws. An unknown bucket or id reads as empty.
+- Reading the store never throws. An unknown bucket or id reads as empty.
 - TypeScript rejects most of these before they run. The checks are for data
   the compiler does not see, such as parsed JSON.
+
+### Errors in set-up are thrown
+
+A schema is part of your code. A mistake in how it is set up is a mistake in
+the code, and going on could store data in the wrong shape. So these are
+thrown as an `Error`, at the line of the mistake:
+
+| Mistake | Message |
+| --- | --- |
+| a `define` that changes the relations after the first use | `Bucket "posts": the relations must be defined before the first use, got a change after it (added: "comments").` |
+| `self` used in a call, such as `normalize`, inside the function given to `entityWithSelf` | `Bucket "comments": the entity must be complete before it is used as a schema, got a use inside its entityWithSelf callback.` |
+
+They are fixed in the code, not caught.
+
+Any other error, such as a stack overflow on data nested too deeply, passes
+through unchanged.
 
 ## Good to know
 
@@ -963,14 +1024,14 @@ So a short mention of an entity should carry its `id` and nothing else. If it
 also carries an empty list, that empty list is written over the full one:
 
 ```ts
-const { entities } = normalize(
+const normalized = normalize(
   [
     { id: 'p1', title: 'Post 1', comments: [{ id: 'c1', body: 'first' }] },
     { id: 'p1', comments: [] } // p1 again, with an empty list
   ],
   [post]
 );
-// entities.posts.p1 => { id: 'p1', title: 'Post 1', comments: [] }
+// normalized?.entities.posts.p1 => { id: 'p1', title: 'Post 1', comments: [] }
 
 // With { id: 'p1' } as the second entry, the list would have stayed ['c1'].
 ```
