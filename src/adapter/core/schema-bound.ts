@@ -11,11 +11,12 @@ import type {
   SchemaNode
 } from '../../normalizer';
 import { createRelationResolver } from '../common/schema-relations';
+import type { KeyRecords } from '../../utils/type-utils';
 import type {
   AdapterStore,
   EntityRecord,
-  WithRelationLinks,
-  WithRelationPaths
+  RELATION_LINKS,
+  RELATION_PATHS
 } from '../common/types';
 import type { GraphAdapterHandle } from './types';
 import { buildGraphAdapterWithIngest } from './runtime';
@@ -26,17 +27,6 @@ import { buildGraphAdapterWithIngest } from './runtime';
  * This completely DRYs up our mapped type bucket validators!
  */
 type EnsureEntityRecord<T> = T extends EntityRecord ? T : EntityRecord;
-
-/**
- * Helper to safely extract entities from dictionaries without triggering
- * recursive generic overlaps. By isolating `Map` as a generic parameter,
- * TS doesn't try to infinitely expand the Normalizer logic here!
- */
-type ExtractGraphBuckets<Map> = {
-  // `keyof Map & string` fixes the ts(2536) index error natively!
-  // `ValueOf` + `NonNullable` perfectly extracts the entity type from the Dictionary.
-  [K in keyof Map & string]: EnsureEntityRecord<NonNullable<ValueOf<Map[K]>>>;
-};
 
 /**
  * The buckets of a schema, as a finished type.
@@ -68,6 +58,180 @@ type ExtractGraphBuckets<Map> = {
  */
 type ResolvedEntities<S> =
   NormalizedEntities<S> extends infer Buckets ? Buckets : never;
+
+/**
+ * The entities of a literal schema by bucket: the `EntityBucketMap` of the
+ * schema.
+ *
+ * 1. One key per bucket the schema reaches.
+ * 2. The value names the entity of the bucket as it is stored, not the
+ *    dictionary the normalized data keeps for it.
+ *
+ * Type parameters:
+ * - `S`: the root schema the adapter is created with
+ *
+ * @example
+ * type User = { id: string; name: string };
+ * type Post = { id: string; title: string; author: User };
+ *
+ * const user = schema<User>().entity('users');
+ * const post = schema<Post>().entity('posts', { author: user });
+ *
+ * type Entities = EntityBucketMapFromSchema<[typeof post]>;
+ * // => {
+ * //   posts: { id: string; title: string; author: string };
+ * //   users: { id: string; name: string };
+ * // }
+ * // 1. `users` is a bucket of the schema: the relation `author` leads to
+ * //    it.
+ * // 2. `author` is a `string`: the stored post holds the id of its user.
+ */
+type EntityBucketMapFromSchema<S> = {
+  [K in keyof ResolvedEntities<S> & string]: EnsureEntityRecord<
+    NonNullable<ValueOf<ResolvedEntities<S>[K]>>
+  >;
+};
+
+/**
+ * The list relation paths each bucket's schema declares, so the relation
+ * APIs of the adapter accept those paths and no others.
+ *
+ * The paths are derived: they are read off the links, not from the schema.
+ *
+ * ```text
+ * the schema             -->  the links                -->  the paths
+ * what is declared            every relation                the lists, by name
+ *
+ * posts
+ *   author: user         -->  entity, to users
+ *   comments: [comment]  -->  entityList, to comments  -->  'comments'
+ *   meta:
+ *     reviewers: [user]  -->  entityList, to users     -->  'meta.reviewers'
+ * comments               -->  no relation              -->  never
+ * users                  -->  no relation              -->  never
+ * ```
+ *
+ * 1. The first arrow is `RelationLinksByBucket<S>`: per bucket, a tree with
+ *    a link where a relation is declared. `WithRelationLinksFromSchema`
+ *    holds it, and `LinkedEntityOf` reads it.
+ * 2. The second arrow is `ListRelationPathsByBucket<S>`: a link of the kind
+ *    `entityList` gets a path, the way to it with dots. `author` holds one
+ *    entity and stops at the links. A link inside a list has no path.
+ * 3. This type holds the result as the tag `WithRelationPaths` attaches:
+ *    one record per bucket (`KeyRecords`). `BucketRelationPath` reads it,
+ *    for the path a call takes and for the fields of an entity without
+ *    its lists (`EntityFieldsOf`).
+ * 4. `in out S` states that the tag belongs to its schema alone: the tag of
+ *    one schema is not taken for the tag of a wider or a narrower one. It
+ *    changes nothing in what the tag holds.
+ * 5. It has to be stated. Left to be worked out, a graph is refused where
+ *    it is passed to a function that names its bucket map.
+ *
+ * Type parameters:
+ * - `S`: the root schema the adapter is created with
+ *
+ * @example
+ * type User = { id: string; name: string };
+ * type Comment = { id: string; body: string };
+ * type Post = {
+ *   id: string;
+ *   title: string;
+ *   author: User;
+ *   comments: Comment[];
+ *   meta: { reviewers: User[] };
+ * };
+ *
+ * const user = schema<User>().entity('users');
+ * const comment = schema<Comment>().entity('comments');
+ * const post = schema<Post>().entity('posts', {
+ *   author: user,
+ *   comments: [comment],
+ *   meta: { reviewers: [user] }
+ * });
+ *
+ * type Paths = WithRelationPathsFromSchema<[typeof post]>;
+ * // => {
+ * //   readonly [RELATION_PATHS]:
+ * //     | Record<'posts', 'comments' | 'meta.reviewers'>
+ * //     | Record<'comments', never>
+ * //     | Record<'users', never>;
+ * // }
+ * // 1. Every bucket of the schema gets one record. Its value is the union
+ * //    of that bucket's list relation paths.
+ * // 2. `posts`: the two lists of the drawing. `author` is not among them.
+ * // 3. `comments` and `users` have no list relation. Their union is empty,
+ * //    which TypeScript writes as `never`: there is no path to pass.
+ */
+type WithRelationPathsFromSchema<in out S> = {
+  readonly [RELATION_PATHS]: KeyRecords<ListRelationPathsByBucket<S>>;
+};
+
+/**
+ * Every relation of each bucket, with the bucket it leads to. It is what
+ * the type of a linked entity is worked out from (`LinkedEntityOf`).
+ *
+ * ```text
+ * the schema  -->  the links  -->  the paths
+ * ```
+ *
+ * 1. This type holds the middle part: the links, read from the schema. The
+ *    list relation paths are derived from them. The drawing at
+ *    `WithRelationPathsFromSchema` follows one schema through all three.
+ * 2. It is the tag `WithRelationLinks` attaches, for the links of the
+ *    schema `S`: per bucket, the tree of its relations.
+ * 3. The links are held as a copy, entry by entry (`[Name in keyof …]`).
+ *    The copy is the same type as the links map. It is there for cost
+ *    alone: with the map held directly, a linked read of a bucket not read
+ *    before costs more for every bucket the schema has.
+ * 4. `in out S`: as at `WithRelationPathsFromSchema`.
+ *
+ * Type parameters:
+ * - `S`: the root schema the adapter is created with
+ *
+ * @example
+ * type User = { id: string; name: string };
+ * type Comment = { id: string; body: string };
+ * type Post = {
+ *   id: string;
+ *   title: string;
+ *   author: User;
+ *   comments: Comment[];
+ *   meta: { reviewers: User[] };
+ * };
+ *
+ * const user = schema<User>().entity('users');
+ * const comment = schema<Comment>().entity('comments');
+ * const post = schema<Post>().entity('posts', {
+ *   author: user,
+ *   comments: [comment],
+ *   meta: { reviewers: [user] }
+ * });
+ *
+ * type Links = WithRelationLinksFromSchema<[typeof post]>;
+ * // => {
+ * //   readonly [RELATION_LINKS]: {
+ * //     posts: {
+ * //       author: RelationLink<'entity', 'users'>;
+ * //       comments: RelationLink<'entityList', 'comments'>;
+ * //       meta: { reviewers: RelationLink<'entityList', 'users'> };
+ * //     };
+ * //     comments: {};
+ * //     users: {};
+ * //   };
+ * // }
+ * // 1. Every bucket of the schema gets one entry: the tree of its
+ * //    relations, each at the field it was declared at.
+ * // 2. `author` holds one entity (`entity`); `comments` and `reviewers`
+ * //    hold a list of them (`entityList`). Each names the bucket it leads
+ * //    to.
+ * // 3. `comments` and `users` declare no relation, so their tree is
+ * //    empty.
+ */
+type WithRelationLinksFromSchema<in out S> = {
+  readonly [RELATION_LINKS]: {
+    [Name in keyof RelationLinksByBucket<S>]: RelationLinksByBucket<S>[Name];
+  };
+};
 
 /**
  * The buckets of a literal schema, as the adapter types them: one key per
@@ -106,14 +270,9 @@ type ResolvedEntities<S> =
  * graph.query.bucket('drafts');
  * // does not compile: 'drafts' is not a bucket of the schema
  */
-export type GraphBucketMapFromSchema<S> =
-  ExtractGraphBuckets<ResolvedEntities<S>> &
-  // The list relation paths each bucket's schema declares, so the relation
-  // APIs of the adapter accept those paths and no others.
-  WithRelationPaths<ListRelationPathsByBucket<S>> &
-  // Every relation of each bucket, with the bucket it leads to. It is what
-  // the type of a linked entity is worked out from (`LinkedEntityOf`).
-  WithRelationLinks<RelationLinksByBucket<S>>;
+export type GraphBucketMapFromSchema<S> = EntityBucketMapFromSchema<S> &
+  WithRelationPathsFromSchema<S> &
+  WithRelationLinksFromSchema<S>;
 
 /**
  * What `query.result()` holds for a schema-bound adapter: the normalized form

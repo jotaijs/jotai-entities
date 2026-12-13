@@ -35,7 +35,7 @@ export type AdapterStore = Pick<
  * - The cost of the symbol is that its identity is part of the exported
  *   declarations.
  */
-declare const RELATION_PATHS: unique symbol;
+export declare const RELATION_PATHS: unique symbol;
 
 /**
  * Attaches list relation paths to a bucket map: `TPaths` maps a bucket key to
@@ -153,7 +153,7 @@ export type EntityFieldsOf<
  * Type-level tag for a bucket map that states the relation links of its
  * buckets. A symbol, for the reasons given at `RELATION_PATHS`.
  */
-declare const RELATION_LINKS: unique symbol;
+export declare const RELATION_LINKS: unique symbol;
 
 /**
  * Attaches relation links to a bucket map: `TLinks` maps a bucket key to the
