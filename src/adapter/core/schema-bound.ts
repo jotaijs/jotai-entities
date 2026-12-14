@@ -113,14 +113,13 @@ type EntityBucketMapFromSchema<S> = {
  *
  * 1. The first arrow is `RelationLinksByBucket<S>`: per bucket, a tree with
  *    a link where a relation is declared. `WithRelationLinksFromSchema`
- *    holds it, and `LinkedEntityOf` reads it.
+ *    holds it. `LinkedEntityOf` and `EntityFieldsOf` read it.
  * 2. The second arrow is `ListRelationPathsByBucket<S>`: a link of the kind
  *    `entityList` gets a path, the way to it with dots. `author` holds one
  *    entity and stops at the links. A link inside a list has no path.
  * 3. This type holds the result as the tag `WithRelationPaths` attaches:
  *    one record per bucket (`KeyRecords`). `BucketRelationPath` reads it,
- *    for the path a call takes and for the fields of an entity without
- *    its lists (`EntityFieldsOf`).
+ *    for the path a call takes.
  * 4. `in out S` states that the tag belongs to its schema alone: the tag of
  *    one schema is not taken for the tag of a wider or a narrower one. It
  *    changes nothing in what the tag holds.
@@ -168,7 +167,8 @@ type WithRelationPathsFromSchema<in out S> = {
 
 /**
  * Every relation of each bucket, with the bucket it leads to. It is what
- * the type of a linked entity is worked out from (`LinkedEntityOf`).
+ * the type of a linked entity is worked out from (`LinkedEntityOf`), and
+ * the fields of an entity without its lists (`EntityFieldsOf`).
  *
  * ```text
  * the schema  -->  the links  -->  the paths

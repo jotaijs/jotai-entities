@@ -508,9 +508,11 @@ export type Tree<Leaf> = Leaf | TreeBranch<Leaf>;
 // 4. `LeavesOfBranch`: is the branch a list or an object? Both are
 //    gone into.
 //
-// One type reads the list:
+// Two types read the list:
 //
 // 5. `LeafPaths`: the paths to the leaves that count.
+// 6. `LeavesOutsideLists`: the leaves that count and stand outside
+//    lists (section "Without leaves").
 // ---------------------------------------------------------------------
 
 /**
@@ -777,6 +779,167 @@ type LeafPathsOfFields<Fields, Leaf, Condition> = string extends keyof Fields
 export type LeafPaths<Fields, Leaf, Condition> = Fields extends unknown
   ? LeafPathsOfFields<Fields, Leaf, Condition>
   : never;
+
+// ---------------------------------------------------------------------
+// Without leaves
+//
+// An object type read along a tree, one level of the tree at a time: the
+// fields where the tree has a leaf that counts are left out. Everything
+// else keeps its type.
+//
+// An example, with the leaves to `comments` counting:
+//
+//   type Post = {
+//     author: string;
+//     comments: string[];
+//     meta: { owner: string; topic: string; reviews: string[] };
+//   };
+//
+//   type Tree = {
+//     author: 'users';
+//     comments: 'comments';
+//     meta: { owner: 'users'; reviews: 'comments' };
+//   };
+//
+//   // => { author: string; meta: { owner: string; topic: string } }
+//   // `comments` and `meta.reviews` are left out.
+// ---------------------------------------------------------------------
+
+/**
+ * The leaves of a tree that count and stand outside lists.
+ *
+ * 1. A leaf counts when it is of the type `Condition`.
+ * 2. A leaf stands outside lists when its path is made of names only.
+ *    The step into a list is `number`, so a path that goes through a
+ *    list does not pass.
+ *
+ * @example
+ *   type Bucket = 'users' | 'comments' | 'tags';
+ *
+ *   type InMeta = LeavesOutsideLists<
+ *     { owner: 'users'; reviews: 'comments'; notes: 'comments'[] },
+ *     Bucket,
+ *     'comments'
+ *   >;
+ *   // => LeafWithPath<['reviews'], 'comments'>
+ *   // `owner` does not count, and `notes` is inside a list.
+ *
+ * @template Node The tree, or a part of it.
+ * @template Leaf The type of a leaf.
+ * @template Condition The type a leaf has to be to count, a part of
+ *   `Leaf`.
+ * @returns The leaves, each with its path. `never` when there is none.
+ */
+type LeavesOutsideLists<Node, Leaf, Condition> = Extract<
+  LeavesOfTree<Node, Leaf, []>,
+  LeafWithPath<readonly string[], Condition>
+>;
+
+/**
+ * The fields of one object of the tree whose value is a leaf that
+ * counts.
+ *
+ * 1. Only the fields of this object are looked at, not what is below
+ *    them.
+ * 2. A list has no such fields.
+ *
+ * @example
+ *   type Top = LeafFields<
+ *     { author: 'users'; reviews: 'comments'; meta: { more: 'comments' } },
+ *     'comments'
+ *   >;
+ *   // => 'reviews'
+ *   // `author` does not count, and `meta` is no leaf.
+ *
+ * @template Node One object of the tree, or a list.
+ * @template Condition The type a leaf has to be to count.
+ * @returns The names of those fields. `never` when there is none.
+ */
+type LeafFields<Node, Condition> = Node extends UnknownArray
+  ? never
+  : {
+      [Field in keyof Node]: Node[Field] extends Condition ? Field : never;
+    }[keyof Node];
+
+/**
+ * One level of an object that is read along a tree.
+ *
+ * 1. The fields that are leaves that count are left out (`LeafFields`).
+ * 2. Every other field is read on, with its part of the tree
+ *    (`ValueOfKey`).
+ * 3. A value that is no object stays as it is.
+ *
+ * @example
+ *   type Bucket = 'users' | 'comments' | 'tags';
+ *   type Meta = { owner: string; topic: string; reviews: string[] };
+ *
+ *   type Fields = ObjectWithoutLeaves<
+ *     Meta,
+ *     { owner: 'users'; reviews: 'comments' },
+ *     Bucket,
+ *     'comments'
+ *   >;
+ *   // => { owner: string; topic: string }
+ *   // `reviews` is left out. `owner` and `topic` keep their type.
+ *
+ * @template TObject The object type.
+ * @template Node The part of the tree that belongs to `TObject`.
+ * @template Leaf The type of a leaf.
+ * @template Condition The type a leaf has to be to count, a part of
+ *   `Leaf`.
+ * @returns `TObject` without the fields that are leaves that count.
+ */
+type ObjectWithoutLeaves<TObject, Node, Leaf, Condition> =
+  TObject extends object
+    ? {
+        [Key in keyof Omit<
+          TObject,
+          LeafFields<Node, Condition>
+        >]: WithoutLeaves<TObject[Key], ValueOfKey<Node, Key>, Leaf, Condition>;
+      }
+    : TObject;
+
+/**
+ * An object type without the fields where a tree has a leaf that
+ * counts.
+ *
+ * 1. A tree with no such leaf outside lists leaves the type as it is,
+ *    its name included (`LeavesOutsideLists`).
+ * 2. Lists are not gone into, as with `LeafPaths`.
+ *    A leaf inside a list stands for each element, not for one field.
+ * 3. A union of trees is several trees.
+ *    A field goes when one of them has a leaf that counts there.
+ * 4. The tree has to name its fields, as with `Leaves`.
+ *
+ * @example
+ *   type Bucket = 'users' | 'comments' | 'tags';
+ *   type Post = {
+ *     author: string;
+ *     meta: { owner: string; reviews: string[] };
+ *   };
+ *
+ *   type Fields = WithoutLeaves<
+ *     Post,
+ *     { author: 'users'; meta: { owner: 'users'; reviews: 'comments' } },
+ *     Bucket,
+ *     'comments'
+ *   >;
+ *   // => { author: string; meta: { owner: string } }
+ *   // `meta.reviews` is left out. `meta` itself stays, with the rest.
+ *
+ * @template TObject The object type.
+ * @template Node The tree that belongs to `TObject`, or a union of
+ *   trees.
+ * @template Leaf The type of a leaf.
+ * @template Condition The type a leaf has to be to count, a part of
+ *   `Leaf`.
+ * @returns `TObject` without those fields.
+ */
+export type WithoutLeaves<TObject, Node, Leaf, Condition> = [
+  LeavesOutsideLists<Node, Leaf, Condition>
+] extends [never]
+  ? TObject
+  : ObjectWithoutLeaves<TObject, Node, Leaf, Condition>;
 
 // ---------------------------------------------------------------------
 // Projection

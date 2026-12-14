@@ -6,7 +6,8 @@ import type {
   KeysOfUnion,
   Projected,
   Swap,
-  ValueOfKey
+  ValueOfKey,
+  WithoutLeaves
 } from '../../utils/type-utils';
 
 export type AdapterStore = Pick<
@@ -84,67 +85,124 @@ export type BucketRelationPath<
 export type EntityRecord = Record<string, unknown>;
 
 /**
- * The paths that continue below one key.
+ * The links of one bucket, out of the links a bucket map states for
+ * all of its buckets.
+ *
+ * Why the links are taken by the key (`K extends keyof TLinks`):
+ * A key can be a union of buckets. Asked by the key, each bucket gives
+ * its own tree. Asked with `ValueOfKey`, the trees of the buckets are
+ * joined into one, a tree without fields takes the others with it, and
+ * a list relation then stays among the fields. Nothing reports it.
+ *
+ * 1. A bucket the links do not name has none (`never`).
+ * 2. A key that is a union of buckets gives a union of trees, one for
+ *    each bucket.
  *
  * @example
- * type Below = PathsBelowKey<'comments' | 'meta.editors' | 'meta.owner', 'meta'>;
- * // => 'editors' | 'owner'
+ * type Links = {
+ *   posts: { comments: RelationLink<'entityList', 'comments'> };
+ *   comments: {};
+ * };
+ *
+ * type OfPosts = LinksOfBucket<Links, 'posts'>;
+ * // => { comments: RelationLink<'entityList', 'comments'> }
+ *
+ * type OfDrafts = LinksOfBucket<Links, 'drafts'>;
+ * // => never
+ *
+ * @template TLinks The links of every bucket, by the name of the bucket.
+ * @template K The name of the bucket.
+ * @returns The tree of links of that bucket.
  */
-type PathsBelowKey<
-  TPaths extends string,
-  TKey
-> = TPaths extends `${TKey & string}.${infer TRest}` ? TRest : never;
+type LinksOfBucket<TLinks, K> = K extends keyof TLinks ? TLinks[K] : never;
 
 /**
- * An object type without the values at the given dotted paths.
+ * The fields of an entity, read along the tree of its links: without
+ * the fields that hold a list relation.
  *
- * 1. A path of one segment removes that key. A longer path removes the key
- *    at its end and leaves the objects on the way to it.
- * 2. Everything the paths do not reach keeps its exact type.
- * 3. When the paths are not known (`string`), nothing can be removed and the
- *    type is returned as it is.
+ * 1. A tree whose fields are not known names no field: the entity type
+ *    as it is.
+ * 2. Otherwise the entity type without the fields where the tree has an
+ *    `entityList` link (`WithoutLeaves`).
+ *    A list relation inside a list of plain objects stays.
  *
  * @example
- * type Post = { id: string; meta: { note: string; editors: string[] }; comments: string[] };
+ * type StoredPost = {
+ *   id: string;
+ *   author: string;
+ *   comments: string[];
+ *   meta: { note: string; editors: string[] };
+ * };
+ * type Links = {
+ *   author: RelationLink<'entity', 'users'>;
+ *   comments: RelationLink<'entityList', 'comments'>;
+ *   meta: { editors: RelationLink<'entityList', 'users'> };
+ * };
  *
- * type Fields = OmitPaths<Post, 'comments' | 'meta.editors'>;
- * // => { id: string; meta: { note: string } }
+ * type Fields = FieldsByLinks<StoredPost, Links>;
+ * // => { id: string; author: string; meta: { note: string } }
+ * // `comments` and `meta.editors` hold a list relation and are left
+ * // out. `author` holds one entity and stays.
+ *
+ * @template TObject The entity type as it is stored.
+ * @template TFields The tree of links of the bucket, or a union of
+ *   trees.
+ * @returns The entity type without its list relations.
  */
-export type OmitPaths<TObject, TPaths extends string> = string extends TPaths
-  ? TObject
-  : [TPaths] extends [never]
+type FieldsByLinks<TObject, TFields> =
+  string extends KeysOfUnion<TFields>
     ? TObject
-    : TObject extends readonly unknown[]
-      ? TObject
-      : TObject extends object
-        ? {
-            [TKey in keyof TObject as TKey extends TPaths
-              ? never
-              : TKey]: [PathsBelowKey<TPaths, TKey>] extends [never]
-              ? TObject[TKey]
-              : OmitPaths<TObject[TKey], PathsBelowKey<TPaths, TKey>>;
-          }
-        : TObject;
+    : WithoutLeaves<
+        TObject,
+        TFields,
+        RelationLink,
+        RelationLink<typeof PlanKind.ENTITY_LIST>
+      >;
 
 /**
  * The fields of an entity of one bucket: its record without its list
  * relations.
  *
- * 1. Bucket map that states its list relation paths (what an adapter gets
- *    from its schema): the entity type without those paths.
- * 2. Bucket map that does not: the entity type as it is, because which paths
- *    are lists is then known at runtime only.
+ * 1. Bucket map that states its relation links (what an adapter gets
+ *    from its schema): the entity type without the fields that hold a
+ *    list relation (`FieldsByLinks`).
+ * 2. Bucket map that does not: the entity type as it is.
+ *    Which fields are lists is then known at runtime only.
  *
  * @example
- * // posts: { id: string; title: string; comments: string[] }, 'comments' is
- * // declared as a list relation.
+ * type User = { id: string; name: string };
+ * type Comment = { id: string; body: string };
+ * type Post = {
+ *   id: string;
+ *   title: string;
+ *   author: User;
+ *   comments: Comment[];
+ * };
+ *
+ * const user = schema<User>().entity('users');
+ * const comment = schema<Comment>().entity('comments');
+ * const post = schema<Post>().entity('posts', {
+ *   author: user,
+ *   comments: [comment]
+ * });
+ * type Buckets = GraphBucketMapFromSchema<[typeof post]>;
+ *
  * type PostFields = EntityFieldsOf<Buckets, 'posts'>;
- * // => { id: string; title: string }
+ * // => { id: string; title: string; author: string }
+ * // `comments` is a list relation and is left out. `author` stays, as
+ * // the id of its user.
+ *
+ * @template TBuckets The bucket map of the adapter.
+ * @template K The name of the bucket.
+ * @returns The entity type of the bucket without its list relations.
  */
 export type EntityFieldsOf<
   TBuckets extends EntityBucketMap,
   K extends BucketKey<TBuckets>
-> = OmitPaths<TBuckets[K], BucketRelationPath<TBuckets, K>>;
+> =
+  TBuckets extends WithRelationLinks<infer TLinks>
+    ? FieldsByLinks<TBuckets[K], LinksOfBucket<TLinks, K>>
+    : TBuckets[K];
 
 /**
  * Type-level tag for a bucket map that states the relation links of its
