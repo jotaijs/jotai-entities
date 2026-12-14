@@ -29,32 +29,34 @@ import { buildGraphAdapterWithIngest } from './runtime';
 type EnsureEntityRecord<T> = T extends EntityRecord ? T : EntityRecord;
 
 /**
- * The buckets of a schema, as a finished type.
+ * The entities of a literal schema as the normalized data keeps them: per
+ * bucket, a dictionary of the entities by id.
  *
- * 1. `extends infer Buckets` has the compiler work the buckets out once,
- *    here, and hand the result on. The type itself does not change.
- * 2. Without it the buckets are worked out again for every stored type
- *    that is read from them, and reading a list of linked entities in one
- *    go is refused (TS2589).
- * 3. It has to be `infer`. A name alone, or a condition without `infer`,
- *    changes nothing.
- *
- * TO BE REVISITED: a remedy at the place of use. It should go once the
- * buckets arrive here as a finished type.
+ * 1. One key per bucket the schema reaches.
+ * 2. The value is the dictionary of that bucket.
+ *    `EntityBucketMapFromSchema` takes the entity out of it.
+ * 3. It gives the same type as `NormalizedEntities<S>`.
+ *    The condition `extends infer Buckets` is always true and hands that
+ *    type back. It is there only to save the compiler work.
  *
  * @example
- * // const post = schema<Post>().entity('posts', {
- * //   author: user,
- * //   comments: [comment]
- * // });
+ * type User = { id: string; name: string };
+ * type Post = { id: string; title: string; author: User };
+ *
+ * const user = schema<User>().entity('users');
+ * const post = schema<Post>().entity('posts', { author: user });
+ *
  * type Buckets = ResolvedEntities<[typeof post]>;
  * // => {
- * //   posts: Dictionary<{
- * //     id: string; title: string; author: string; comments: string[];
- * //   }>;
- * //   comments: Dictionary<{ id: string; body: string; author: string }>;
+ * //   posts: Dictionary<{ id: string; title: string; author: string }>;
  * //   users: Dictionary<{ id: string; name: string }>;
  * // }
+ * // 1. `Dictionary<T>` is `{ [id: string]: T | undefined }`: the entities
+ * //    of one bucket by id.
+ * // 2. `author` is a `string`: the stored post holds the id of its user.
+ *
+ * @template S The root schema the adapter is created with.
+ * @returns The buckets of the schema, each a dictionary of its entities.
  */
 type ResolvedEntities<S> =
   NormalizedEntities<S> extends infer Buckets ? Buckets : never;
