@@ -989,70 +989,100 @@ export type NormalizedEntitiesUnion<S> =
   IsWideSchema<S> extends true ? never : ProcessSchema<S>;
 
 /**
- * NormalizedEntities<S>
- * ---------------------
- * Produces a single consolidated entity dictionary from a union of
- * possible dictionaries.
+ * The buckets of a schema whose entities are known: one key per bucket the
+ * schema reaches, each a dictionary of its entities by id.
  *
- * In simpler terms: during normalization, each part of the schema can
- * contribute its own "bucket" of entities. By the end, we want a combined
- * structure, e.g. for two posts by two users, one of them with a comment:
- *
- *   {
- *     users: {
- *       'u1': { id: 'u1', name: 'Jane' },
- *       'u2': { id: 'u2', name: 'Bob' }
- *     },
- *     comments: {
- *       'c1': { id: 'c1', body: 'Nice post' }
- *     },
- *     posts: {
- *       'p1': {
- *         id: 'p1', title: 'My Great Post', author: 'u1', comments: ['c1']
- *       },
- *       'p2': { id: 'p2', title: 'Second Post', author: 'u2', comments: [] }
- *     }
- *   }
- *
- * - `NormalizedEntitiesUnion<S>`: Walks the schema and yields one
- *   single-bucket record per entity schema it reaches:
- *   `{ users: Candidate } | { posts: Candidate }` (see `BucketCandidate`).
- * - `MergeBucketCandidates`: Turns that union into one clean, readable object
- *   `{ users: Dict, posts: Dict }`. Where a bucket was reached with two
- *   definitions, as happens after a `define`, the one that contains the
- *   other is used.
- *
- * Some schema:
- * - For a schema that is only known as `SchemaNode` the buckets are not known
- *   statically. The result is `Entities`: some buckets of some objects.
- *
- * The bound (`extends infer Buckets extends Entities`):
- * 1. Whatever the buckets work out to, they are `Entities`: buckets of
- *    objects. The type states that itself.
- * 2. It matters where `S` is a type parameter, in code that is generic over
+ * 1. `NormalizedEntitiesUnion<S>` walks the schema.
+ *    It yields one single-bucket record per entity schema it reaches:
+ *    `{ users: Candidate } | { posts: Candidate }` (see `BucketCandidate`).
+ * 2. `MergeBucketCandidates` turns that union into one object.
+ *    Where a bucket was reached with two definitions, as happens after a
+ *    `define`, the one that contains the other is used.
+ * 3. The bound (`extends infer Buckets extends Entities`) states that the
+ *    result is `Entities`: buckets of objects.
+ *    It matters where `S` is a type parameter, in code that is generic over
  *    a schema. There the buckets cannot be worked out, and the compiler
- *    takes the stated bound when they are handed on as `Entities`.
- * 3. Without the bound it looks into the type for every possible schema,
- *    level after level, and gives up (TS2321, excessive stack depth).
- * 4. For a known schema the result is the same with and without the bound.
+ *    takes the stated bound when they are handed on as `Entities`. Without
+ *    it the compiler looks into the type for every possible schema, level
+ *    after level, and gives up. For a known schema the result is the same
+ *    with and without the bound.
  *
- * Example outcomes:
- * - `NormalizedEntities<[typeof postEntity]>` ->
- *   `{ posts: ...; users: ...; comments: ... }`
- * - `NormalizedEntities<SchemaNode>` -> `Entities`
- * - `NormalizedEntities<{}>` -> `{}` (a schema that reaches no entity)
+ * @example
+ * type User = { id: string; name: string };
+ * type Post = { id: string; title: string; author: User };
+ *
+ * const user = schema<User>().entity('users');
+ * const post = schema<Post>().entity('posts', { author: user });
+ *
+ * type Buckets = BucketsOfKnownSchema<[typeof post]>;
+ * // => {
+ * //   posts: Dictionary<{ id: string; title: string; author: string }>;
+ * //   users: Dictionary<{ id: string; name: string }>;
+ * // }
+ * // 1. `users` is a bucket of the schema: the relation `author` leads to
+ * //    it.
+ * // 2. `Dictionary<T>` is `{ [id: string]: T | undefined }`: the entities
+ * //    of one bucket by id.
  *
  * @example
  * // Generic over a schema: compiles because of the bound.
  * const handOn = <S extends SchemaNode>(
  *   buckets: NormalizedEntities<S>
  * ): Entities => buckets;
+ *
+ * @template S The root schema.
+ * @returns The buckets of the schema, each a dictionary of its entities.
+ */
+type BucketsOfKnownSchema<S> =
+  MergeBucketCandidates<
+    NormalizedEntitiesUnion<S>
+  > extends infer Buckets extends Entities
+    ? Buckets
+    : never;
+
+/**
+ * The entities of normalized data: per bucket of the schema, a dictionary
+ * of its entities by id.
+ *
+ * 1. A known schema gives its own buckets (`BucketsOfKnownSchema`).
+ *    Every part of the schema that is an entity adds to its bucket, and
+ *    the result is one object with a key per bucket.
+ * 2. A schema that is only known as `SchemaNode` gives `Entities`.
+ *    Its buckets are not known statically: some buckets of some objects.
+ * 3. A schema that reaches no entity gives `{}`.
+ *
+ * @example
+ * type User = { id: string; name: string };
+ * type Post = { id: string; title: string; author: User };
+ *
+ * const user = schema<User>().entity('users');
+ * const post = schema<Post>().entity('posts', { author: user });
+ *
+ * type Buckets = NormalizedEntities<[typeof post]>;
+ * // => {
+ * //   posts: Dictionary<{ id: string; title: string; author: string }>;
+ * //   users: Dictionary<{ id: string; name: string }>;
+ * // }
+ * // `author` is a `string`: the stored post holds the id of its user.
+ *
+ * const posts: Post[] = [
+ *   { id: 'p1', title: 'My Great Post', author: { id: 'u1', name: 'Jane' } }
+ * ];
+ * const normalized = normalize(posts, [post]);
+ * // normalized?.entities, typed as `Buckets`:
+ * // {
+ * //   users: { u1: { id: 'u1', name: 'Jane' } },
+ * //   posts: { p1: { id: 'p1', title: 'My Great Post', author: 'u1' } }
+ * // }
+ *
+ * type Wide = NormalizedEntities<SchemaNode>;
+ * // => Entities
+ *
+ * type None = NormalizedEntities<{}>;
+ * // => {}
+ *
+ * @template S The root schema.
+ * @returns The entities by bucket, as `normalize` returns them.
  */
 export type NormalizedEntities<S> =
-  IsWideSchema<S> extends true
-    ? Entities
-    : MergeBucketCandidates<
-          NormalizedEntitiesUnion<S>
-        > extends infer Buckets extends Entities
-      ? Buckets
-      : never;
+  IsWideSchema<S> extends true ? Entities : BucketsOfKnownSchema<S>;

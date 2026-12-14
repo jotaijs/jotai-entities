@@ -29,55 +29,30 @@ import { buildGraphAdapterWithIngest } from './runtime';
 type EnsureEntityRecord<T> = T extends EntityRecord ? T : EntityRecord;
 
 /**
- * The entities of a literal schema as the normalized data keeps them: per
- * bucket, a dictionary of the entities by id.
- *
- * 1. One key per bucket the schema reaches.
- * 2. The value is the dictionary of that bucket.
- *    `EntityBucketMapFromSchema` takes the entity out of it.
- * 3. It gives the same type as `NormalizedEntities<S>`.
- *    The condition `extends infer Buckets` is always true and hands that
- *    type back. It is there only to save the compiler work.
- *
- * @example
- * type User = { id: string; name: string };
- * type Post = { id: string; title: string; author: User };
- *
- * const user = schema<User>().entity('users');
- * const post = schema<Post>().entity('posts', { author: user });
- *
- * type Buckets = ResolvedEntities<[typeof post]>;
- * // => {
- * //   posts: Dictionary<{ id: string; title: string; author: string }>;
- * //   users: Dictionary<{ id: string; name: string }>;
- * // }
- * // 1. `Dictionary<T>` is `{ [id: string]: T | undefined }`: the entities
- * //    of one bucket by id.
- * // 2. `author` is a `string`: the stored post holds the id of its user.
- *
- * @template S The root schema the adapter is created with.
- * @returns The buckets of the schema, each a dictionary of its entities.
- */
-type ResolvedEntities<S> =
-  NormalizedEntities<S> extends infer Buckets ? Buckets : never;
-
-/**
  * The entities of a literal schema by bucket: the `EntityBucketMap` of the
  * schema.
+ *
+ * Why the keys are taken as they are: the keys are `keyof` of the buckets
+ * with no `& string`, and the buckets are read directly, not through a
+ * condition. Either addition gives the same type, and nothing reports it.
+ * A deeply nested schema is then refused one level earlier.
  *
  * 1. One key per bucket the schema reaches.
  * 2. The value names the entity of the bucket as it is stored, not the
  *    dictionary the normalized data keeps for it.
  *
- * Type parameters:
- * - `S`: the root schema the adapter is created with
- *
  * @example
  * type User = { id: string; name: string };
  * type Post = { id: string; title: string; author: User };
  *
  * const user = schema<User>().entity('users');
  * const post = schema<Post>().entity('posts', { author: user });
+ *
+ * type Buckets = NormalizedEntities<[typeof post]>;
+ * // => {
+ * //   posts: Dictionary<{ id: string; title: string; author: string }>;
+ * //   users: Dictionary<{ id: string; name: string }>;
+ * // }
  *
  * type Entities = EntityBucketMapFromSchema<[typeof post]>;
  * // => {
@@ -87,10 +62,15 @@ type ResolvedEntities<S> =
  * // 1. `users` is a bucket of the schema: the relation `author` leads to
  * //    it.
  * // 2. `author` is a `string`: the stored post holds the id of its user.
+ * // 3. `Buckets` holds a dictionary per bucket, the entities by id.
+ * //    `Entities` names the entity that is in it.
+ *
+ * @template S The root schema the adapter is created with.
+ * @returns The stored entity of each bucket, under the name of the bucket.
  */
 type EntityBucketMapFromSchema<S> = {
-  [K in keyof ResolvedEntities<S> & string]: EnsureEntityRecord<
-    NonNullable<ValueOf<ResolvedEntities<S>[K]>>
+  [K in keyof NormalizedEntities<S>]: EnsureEntityRecord<
+    NonNullable<ValueOf<NormalizedEntities<S>[K]>>
   >;
 };
 
