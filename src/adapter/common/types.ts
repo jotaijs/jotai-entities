@@ -4,9 +4,6 @@ import type { PlanKind } from '../../normalizer/schema-plan';
 import type {
   KeyRecords,
   KeysOfUnion,
-  LeafWithPath,
-  Leaves,
-  PathInList,
   Projected,
   Swap,
   ValueOfKey
@@ -200,76 +197,301 @@ export type LinkedAtomOf<
 // The linked entity
 //
 // The linked entity is the stored entity, projected with the relations
-// of its bucket (`Projected` in `utils/type-utils`). It takes three steps:
+// of its bucket (`Projected` in `utils/type-utils`). It takes two steps:
 //
-// 1. The tree of links (`Tree<RelationLink>`) is listed: every link, with
-//    the path that leads to it (`Leaves`).
-// 2. Every link of the list is exchanged for its swap (`SwapWithPath`):
-//    what its relation is exchanged for (`SwapOfLink`).
-// 3. The stored type is projected with that list (`Projected`).
+// 1. The tree of links (`Tree<RelationLink>`) is made a tree of swaps of
+//    the same shape (`SwapsOfLinks`): every link is exchanged for its
+//    swap, which names the entry of `RelationEntries` its relation is
+//    exchanged for (`SwapOfLink`).
+// 2. The stored type is projected with that tree and the entries its
+//    swaps name (`Projected`, `RelationEntries`).
 //
-// Nothing here goes through the tree. Steps 1 and 3 are written in
-// `utils/type-utils`, and step 2 asks each link of the list by itself.
+// Step 1 goes through the tree of links. Step 2 goes through the stored
+// type and the tree of swaps together, and is written in
+// `utils/type-utils`.
+//
+// What each part is made from:
+//
+//   the links of the bucket  -->  the tree of swaps  --+
+//                                                      |
+//   the bucket map           -->  the entries        --+-->  the linked
+//                                                      |     entity
+//   the stored entity        --------------------------+
+//
+// 1. The bucket map goes into the entries alone (`RelationEntries`).
+//    A swap holds a link, which is two names, and no type that is worked
+//    out from the bucket map.
+// 2. So the tree of swaps is made from the links alone, and it is handed
+//    through the projection without the bucket map in it.
+//    Reading a field of a linked entity does not work the bucket map
+//    out again.
 // ---------------------------------------------------------------------
 
 /**
- * What the ids of a list relation are exchanged for.
+ * What the swaps name (`SwapOfLink`): for each kind of relation in the
+ * plan (`PlanKind`) and each bucket, what a relation of that kind to
+ * that bucket is exchanged for.
  *
- * 1. A slice of its own: one atom. Its value is the list of the atoms of
- *    the targets, or `undefined` once the entity no longer keeps that
- *    list.
- * 2. Stored with a plain object inside a list (`TInList`): a plain list
- *    of atoms.
+ * ```text
+ *               users                    comments
+ * entity        the atom of a user       the atom of a comment
+ * entityList    one atom, of a list      one atom, of a list
+ *               of atoms of users        of atoms of comments
+ * ```
+ *
+ * Why the bucket map goes in here, and nowhere else:
+ * A swap names its entry here and never holds it. With the atom held in
+ * each swap, the bucket map is part of every swap of the tree. In the
+ * builder notation, reading one field of a linked entity then costs
+ * more for every bucket the schema has, where the linked entities have
+ * relations of their own.
+ *
+ * 1. `entity`: the atom of the target (`LinkedAtomOf`).
+ *    An `entity` link uses it, and so does each id of an `entityList`
+ *    link inside a list (`EntityListSwap`).
+ * 2. `entityList`: one atom for the list.
+ *    Its value is the list of the atoms of the targets, or `undefined`
+ *    once the entity no longer keeps that list.
+ * 3. It is one table for all buckets of the map.
+ *    It is made for the bucket map, and not again for each field that is
+ *    read. An entry of it is read when a swap names that entry.
+ *
+ * @example
+ * type User = { id: string; name: string };
+ * type Comment = { id: string; body: string; author: User };
+ * type Post = { id: string; author: User; comments: Comment[] };
+ *
+ * const user = schema<User>().entity('users');
+ * const comment = schema<Comment>().entity('comments', { author: user });
+ * const post = schema<Post>().entity('posts', {
+ *   author: user,
+ *   comments: [comment]
+ * });
+ * type Buckets = GraphBucketMapFromSchema<[typeof post]>;
+ *
+ * type Entries = RelationEntries<Buckets>;
+ * // => {
+ * //   entity: {
+ * //     posts: LinkedAtomOf<Buckets, 'posts'>;
+ * //     comments: LinkedAtomOf<Buckets, 'comments'>;
+ * //     users: LinkedAtomOf<Buckets, 'users'>;
+ * //   };
+ * //   entityList: {
+ * //     posts: Atom<LinkedAtomOf<Buckets, 'posts'>[] | undefined>;
+ * //     comments: Atom<LinkedAtomOf<Buckets, 'comments'>[] | undefined>;
+ * //     users: Atom<LinkedAtomOf<Buckets, 'users'>[] | undefined>;
+ * //   };
+ * // }
+ * // 1. `entity.users`: what `author` of a post is exchanged for, and
+ * //    `author` of a comment.
+ * //    It is the atom of a user.
+ * // 2. `entityList.comments`: what `comments` of a post is
+ * //    exchanged for.
+ * //    It is one atom, of a list of atoms of comments.
+ * // 3. `entity.posts`, `entityList.posts`: every bucket has an entry of
+ * //    each kind, also `posts`, which no relation of this schema
+ * //    leads to.
+ * //    These two, `entity.comments` and `entityList.users` are not
+ * //    read: no relation names them.
+ *
+ * @template TBuckets The bucket map of the adapter.
+ * @returns The entries, by kind and then by bucket.
  */
-type LinkedAtomList<
-  TBuckets extends EntityBucketMap,
-  TTarget extends string,
-  TInList extends boolean
-> = TInList extends true
-  ? LinkedAtomOf<TBuckets, TTarget>[]
-  : Atom<LinkedAtomOf<TBuckets, TTarget>[] | undefined>;
+type RelationEntries<TBuckets extends EntityBucketMap> = {
+  [PlanKind.ENTITY]: { [K in BucketKey<TBuckets>]: LinkedAtomOf<TBuckets, K> };
+  [PlanKind.ENTITY_LIST]: {
+    [K in BucketKey<TBuckets>]: Atom<LinkedAtomOf<TBuckets, K>[] | undefined>;
+  };
+};
 
-/** An `entityList` link: the list of ids is exchanged. */
-type SwapOfListLink<
-  TLink extends RelationLink,
-  TBuckets extends EntityBucketMap,
-  TInList extends boolean
-> =
+/**
+ * The swap of an `entityList` link, by the kind its ids are kept as
+ * (`TListKind`).
+ *
+ * 1. `entityList`: a slice of its own.
+ *    The list of ids is exchanged for one atom (kind `entityList`
+ *    in `RelationEntries`).
+ * 2. `plainList`, below a list: the ids are kept in a plain list, not as
+ *    a slice of their own.
+ *    Each id is exchanged as an `entity` link would be: the swap is a
+ *    list, with a swap for each id (kind `entity`).
+ * 3. `TListKind` is a kind of the plan, the word the plan has for how a
+ *    list is kept.
+ *    No second word for "inside a list" is needed.
+ *
+ * @example
+ * // A list relation of the entity itself: one swap for the list.
+ * type Direct = EntityListSwap<'users', 'entityList'>;
+ * // => Swap<readonly unknown[], RelationLink<'entityList', 'users'>>
+ *
+ * // The same relation below a list: a list, with a swap for each id.
+ * type BelowList = EntityListSwap<'users', 'plainList'>;
+ * // => Swap<string, RelationLink<'entity', 'users'>>[]
+ *
+ * @template TTarget The bucket the list relation leads to: `'users'`.
+ * @template TListKind How the ids of the relation are kept: `entityList`
+ *   for a list relation of the entity itself, `plainList` for one below
+ *   a list.
+ * @returns One swap for the list, or a list with a swap for each id.
+ */
+type EntityListSwap<
+  TTarget extends string,
+  TListKind
+> = TListKind extends typeof PlanKind.ENTITY_LIST
+  ? Swap<readonly unknown[], RelationLink<typeof PlanKind.ENTITY_LIST, TTarget>>
+  : Swap<string, RelationLink<typeof PlanKind.ENTITY, TTarget>>[];
+
+/**
+ * An `entityList` link: its swap (`EntityListSwap`).
+ *
+ * 1. It takes the target out of the link and hands it on, with the kind
+ *    the ids are kept as.
+ * 2. A link of another kind gives `never`.
+ *    `SwapOfLink` asks for `entity` before it comes here.
+ *
+ * @example
+ * type OfComments = SwapOfListLink<
+ *   RelationLink<'entityList', 'comments'>,
+ *   'entityList'
+ * >;
+ * // => Swap<readonly unknown[], RelationLink<'entityList', 'comments'>>
+ *
+ * @template TLink The link of one list relation:
+ *   `RelationLink<'entityList', 'comments'>`.
+ * @template TListKind How the ids of the relation are kept: `entityList`
+ *   for a list relation of the entity itself, `plainList` for one below
+ *   a list.
+ * @returns The swap of the link. `never` for a link of another kind.
+ */
+type SwapOfListLink<TLink extends RelationLink, TListKind> =
   TLink extends RelationLink<typeof PlanKind.ENTITY_LIST, infer TTarget>
-    ? Swap<readonly unknown[], LinkedAtomList<TBuckets, TTarget, TInList>>
+    ? EntityListSwap<TTarget, TListKind>
     : never;
 
 /**
- * What one link exchanges (`Swap`).
+ * What one link exchanges (`Swap`). The swap holds a link: its entry in
+ * `RelationEntries` is the one of that link's kind and target.
  *
- * 1. `entity`: the id is exchanged for the atom of the target.
- * 2. `entityList`: the list of ids is exchanged, see `LinkedAtomList`.
+ * 1. `entity`: the id is exchanged for the atom of the target (kind
+ *    `entity`).
+ * 2. `entityList`: the list of ids is exchanged (kind `entityList`);
+ *    below a list each id is, as in 1.
+ *    See `EntityListSwap`.
  * 3. What the stored type allows besides the relation (`undefined` of an
- *    optional field, `null`) stays. That is said by `Swap`.
+ *    optional field, `null`) stays.
+ *    That is said by `Swap`.
+ * 4. An `entity` link is held as it is (`Swap<string, TLink>`): a link
+ *    already is the kind and the target an entry is found by.
+ *
+ * @example
+ * type OfAuthor = SwapOfLink<RelationLink<'entity', 'users'>, 'entityList'>;
+ * // => Swap<string, RelationLink<'entity', 'users'>>
+ *
+ * type OfComments = SwapOfLink<
+ *   RelationLink<'entityList', 'comments'>,
+ *   'entityList'
+ * >;
+ * // => Swap<readonly unknown[], RelationLink<'entityList', 'comments'>>
+ *
+ * // Below a list.
+ * type OfReviewers = SwapOfLink<
+ *   RelationLink<'entityList', 'users'>,
+ *   'plainList'
+ * >;
+ * // => Swap<string, RelationLink<'entity', 'users'>>[]
+ *
+ * @template TLink The link of one relation:
+ *   `RelationLink<'entity', 'users'>`.
+ * @template TListKind How the ids of an `entityList` link are kept:
+ *   `entityList` for a list relation of the entity itself, `plainList`
+ *   for one below a list.
+ * @returns The swap of the link.
  */
-type SwapOfLink<
-  TLink extends RelationLink,
-  TBuckets extends EntityBucketMap,
-  TInList extends boolean
-> =
-  TLink extends RelationLink<typeof PlanKind.ENTITY, infer TTarget>
-    ? Swap<string, LinkedAtomOf<TBuckets, TTarget>>
-    : SwapOfListLink<TLink, TBuckets, TInList>;
+type SwapOfLink<TLink extends RelationLink, TListKind> =
+  TLink extends RelationLink<typeof PlanKind.ENTITY>
+    ? Swap<string, TLink>
+    : SwapOfListLink<TLink, TListKind>;
 
 /**
- * The swap for one link of the list: the same path, with the link
- * exchanged for what it says about its relation (`SwapOfLink`).
+ * The fields of an object of the tree of links, each with its swaps.
  *
- * 1. The path stays. So the swap is found where the link stood.
- * 2. A link inside a list gets the swap for that (`LinkedAtomList`).
- *    Whether it stands inside a list is read off its path
- *    (`PathInList`).
- * 3. A union of links is several links. Each is asked by itself.
+ * 1. The result has the fields of the object, under the same names.
+ *    So the projection finds the swaps of a field by the name of the
+ *    field (`ProjectedField` in `utils/type-utils`).
+ * 2. The swaps of a field are made when that field is read.
+ *    No swap is made for a relation nobody reads.
  *
- * Type parameters:
- * - `TLinkWithPath`: a link of the list of links, with its path
- *   (`Leaves`), or a union of them
- * - `TBuckets`: the bucket map the targets are found in
+ * @example
+ * type OfMeta = SwapsOfFields<
+ *   {
+ *     owner: RelationLink<'entity', 'users'>;
+ *     editors: RelationLink<'entityList', 'users'>;
+ *   },
+ *   'entityList'
+ * >;
+ * // => {
+ * //   owner: Swap<string, RelationLink<'entity', 'users'>>;
+ * //   editors: Swap<readonly unknown[], RelationLink<'entityList', 'users'>>;
+ * // }
+ *
+ * @template TLinks An object of the tree of links: each field holds a
+ *   link, a list, or an object.
+ * @template TListKind How the ids of an `entityList` link in this object
+ *   are kept: `entityList`, or `plainList` when the object is below a
+ *   list.
+ * @returns An object with the same fields, each holding its swaps.
+ */
+type SwapsOfFields<TLinks, TListKind> = {
+  [K in keyof TLinks]: SwapsOfLinks<TLinks[K], TListKind>;
+};
+
+/**
+ * A branch of the tree of links: a list, or an object (`SwapsOfFields`).
+ *
+ * 1. A list stays a list, with the swaps of its element in it.
+ *    So the tree of swaps has a list where the stored type has one, and
+ *    the projection reads the two together (`ProjectedBranch`
+ *    in `utils/type-utils`).
+ * 2. Below a list an `entityList` link is kept as a `plainList`.
+ *    The kind is handed down from here, so nothing further down has to
+ *    ask where it stands.
+ *
+ * @example
+ * // reviews: { reviewers: User[] }[]
+ * type OfReviews = SwapsOfBranch<
+ *   { reviewers: RelationLink<'entityList', 'users'> }[],
+ *   'entityList'
+ * >;
+ * // => { reviewers: Swap<string, RelationLink<'entity', 'users'>>[] }[]
+ * // 1. `{ … }[]`: the list of the tree is a list of the result.
+ * // 2. `reviewers: Swap<string, …>[]`: the field stands below that
+ * //    list, so its swap is a list, with a swap for each id.
+ * //    The link says `'entity'` now, where the tree
+ * //    said `'entityList'`.
+ *
+ * @template TLinks A list or an object of the tree of links.
+ * @template TListKind How the ids of an `entityList` link are kept when
+ *   the branch is an object. For a list it is not read: below a list
+ *   the kind is `plainList`.
+ * @returns A list or an object of swaps, of the same shape.
+ */
+type SwapsOfBranch<TLinks, TListKind> =
+  TLinks extends readonly (infer TElementLinks)[]
+    ? SwapsOfLinks<TElementLinks, typeof PlanKind.PLAIN_LIST>[]
+    : SwapsOfFields<TLinks, TListKind>;
+
+/**
+ * The tree of swaps of a tree of links: the same shape, with every link
+ * exchanged for its swap (`SwapOfLink`).
+ *
+ * 1. The tree keeps its shape: a swap stands where its link stood.
+ * 2. Below a list an `entityList` link is the exception: its swap is a
+ *    list, with a swap for each id (`EntityListSwap`).
+ * 3. A union of trees is several trees.
+ *    Each is made by itself.
+ * 4. The tree is made from the links alone.
+ *    The bucket map does not go into it: a swap names its entry, and the
+ *    entry is in `RelationEntries`.
  *
  * @example
  * type User = { id: string; name: string };
@@ -295,23 +517,22 @@ type SwapOfLink<
  * type CommentAtom = LinkedAtomOf<Buckets, 'comments'>;
  * type CommentsAtom = Atom<CommentAtom[] | undefined>;
  *
- * // Step 1. The tree of `posts`, and the list of its links:
+ * // Step 1. The tree of `posts`:
  * // { author: RelationLink<'entity', 'users'>;
  * //   comments: RelationLink<'entityList', 'comments'>;
  * //   meta: { owner: RelationLink<'entity', 'users'> } }
  * //
- * //   ['author']          RelationLink<'entity', 'users'>
- * //   ['comments']        RelationLink<'entityList', 'comments'>
- * //   ['meta', 'owner']   RelationLink<'entity', 'users'>
+ * // Its tree of swaps. A swap holds its link, and the link names the
+ * // entry in `RelationEntries` by kind and target: entity/users is
+ * // UserAtom, entityList/comments is CommentsAtom.
+ * // { author: Swap<string, RelationLink<'entity', 'users'>>;
+ * //   comments: Swap<readonly unknown[],
+ * //                  RelationLink<'entityList', 'comments'>>;
+ * //   meta: { owner: Swap<string, RelationLink<'entity', 'users'>> } }
  *
- * // Step 2. The same list, with the swap of every link:
- * //
- * //   ['author']          Swap<string, UserAtom>
- * //   ['comments']        Swap<readonly unknown[], CommentsAtom>
- * //   ['meta', 'owner']   Swap<string, UserAtom>
- *
- * // Step 3. The stored post, projected with that list. A line the list
- * // has a swap for is exchanged, and every other line stays:
+ * // Step 2. The stored post, projected with that tree and the entries.
+ * // A line the tree has a swap for is exchanged, and every other line
+ * // stays:
  * //
  * //   the stored post        LinkedPost
  * //   {                      {
@@ -335,19 +556,40 @@ type SwapOfLink<
  * const post = schema<Post>().entity('posts', { cells: [[{ product }]] });
  * type Buckets = GraphBucketMapFromSchema<[typeof post]>;
  *
- * // The tree of `posts`: { cells: { product: link }[][] }. Its list has
- * // one link. Its path goes through two lists:
- * // ['cells', number, number, 'product'].
+ * // The tree of `posts`: { cells: { product: link }[][] }. Its tree of
+ * // swaps has the same shape: { cells: { product: swap }[][] }.
  * type LinkedPost = LinkedEntityOf<Buckets, 'posts'>;
  * // => { id: string; cells: { product: Atom<Product | undefined> }[][] }
+ *
+ * @example
+ * // An entity list inside a list: its swap is a list, with a swap for
+ * // each id.
+ * type User = { id: string; name: string };
+ * type Post = { id: string; reviews: { reviewers: User[] }[] };
+ *
+ * const user = schema<User>().entity('users');
+ * const post = schema<Post>().entity('posts', {
+ *   reviews: [{ reviewers: [user] }]
+ * });
+ * type Buckets = GraphBucketMapFromSchema<[typeof post]>;
+ *
+ * // The tree of links:
+ * // { reviews: { reviewers: RelationLink<'entityList', 'users'> }[] }
+ * // Its tree of swaps, with `swap` for
+ * // Swap<string, RelationLink<'entity', 'users'>>:
+ * // { reviews: { reviewers: swap[] }[] }
+ * type LinkedPost = LinkedEntityOf<Buckets, 'posts'>;
+ * // => { id: string; reviews: { reviewers: Atom<User | undefined>[] }[] }
+ *
+ * @template TLinks The tree of links of one bucket, or a union of trees.
+ * @template TListKind How the ids of an `entityList` link are kept:
+ *   `entityList` for a list relation of the entity itself, `plainList`
+ *   for one below a list.
+ * @returns The tree of swaps, of the same shape.
  */
-type SwapWithPath<TLinkWithPath, TBuckets extends EntityBucketMap> =
-  TLinkWithPath extends LeafWithPath<
-    infer TPath extends readonly PropertyKey[],
-    infer TLink extends RelationLink
-  >
-    ? LeafWithPath<TPath, SwapOfLink<TLink, TBuckets, PathInList<TPath>>>
-    : never;
+type SwapsOfLinks<TLinks, TListKind> = TLinks extends RelationLink
+  ? SwapOfLink<TLinks, TListKind>
+  : SwapsOfBranch<TLinks, TListKind>;
 
 /**
  * The linked entity of one bucket, from the tree of relations of that
@@ -355,14 +597,9 @@ type SwapWithPath<TLinkWithPath, TBuckets extends EntityBucketMap> =
  *
  * 1. A tree without fields: the entity type as it is.
  * 2. A tree whose fields are not known: a plain record.
- * 3. Otherwise the entity type, linked field by field.
- *
- * Type parameters:
- * - `TBuckets`: the bucket map
- * - `K`: the name of the bucket
- * - `TFields`: the tree of the bucket, or a union of trees: one for each
- *   schema type the bucket was reached through (the same entity before
- *   and after a `define`)
+ * 3. Otherwise the entity type, linked field by field: projected with
+ *    the tree of swaps of the bucket (`SwapsOfLinks`) and the entries
+ *    of the map (`RelationEntries`).
  *
  * @example
  * type User = { id: string; name: string };
@@ -382,6 +619,13 @@ type SwapWithPath<TLinkWithPath, TBuckets extends EntityBucketMap> =
  *   'posts'
  * >;
  * // => Record<string, unknown>
+ *
+ * @template TBuckets The bucket map of the adapter.
+ * @template K The name of the bucket.
+ * @template TFields The tree of links of the bucket, or a union of
+ *   trees: one for each schema type the bucket was reached through (the
+ *   same entity before and after a `define`).
+ * @returns The linked entity type of the bucket.
  */
 type LinkedByLinks<
   TBuckets extends EntityBucketMap,
@@ -393,7 +637,8 @@ type LinkedByLinks<
     ? EntityRecord
     : Projected<
         TBuckets[K],
-        SwapWithPath<Leaves<TFields, RelationLink>, TBuckets>
+        SwapsOfLinks<TFields, typeof PlanKind.ENTITY_LIST>,
+        RelationEntries<TBuckets>
       >;
 
 /**
