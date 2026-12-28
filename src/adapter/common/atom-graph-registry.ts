@@ -7,7 +7,7 @@ import {
 import type { EntityRecord } from './types';
 
 /**
- * The getter and setter used by the registry functions.
+ * The getter and setter used to access the storage atoms.
  *
  * 1. A Jotai store provides both functions.
  * 2. The adapter passes the `{ get, set }` supplied by the current action
@@ -65,7 +65,7 @@ export type BucketAtom = PrimitiveAtom<BucketEntities>;
 export type Buckets = ReadonlyMap<string, BucketAtom>;
 
 /**
- * Everything an adapter keeps hold of: two atoms.
+ * The two root storage atoms of a prepared graph.
  *
  * 1. `bucketsAtom` is the root of all data. Every data atom is reached from
  *    it through the store: root → bucket → entity → fields and lists.
@@ -83,23 +83,23 @@ export type Buckets = ReadonlyMap<string, BucketAtom>;
  * //   })
  * // }
  */
-export type AdapterRegistry = {
+export type StorageAtoms = {
   bucketsAtom: PrimitiveAtom<Buckets>;
   rootResultAtom: PrimitiveAtom<unknown>;
 };
 
 /**
- * Creates an empty registry for one adapter.
- *
- * @returns A registry that holds no bucket and no result.
+ * Creates the two root storage atoms for one graph.
  *
  * @example
- * const registry = createAdapterRegistry();
+ * const storageAtoms = createStorageAtoms();
  *
- * store.get(registry.bucketsAtom);      // => an empty Map
- * store.get(registry.rootResultAtom);   // => undefined
+ * store.get(storageAtoms.bucketsAtom);      // => an empty Map
+ * store.get(storageAtoms.rootResultAtom);   // => undefined
+ *
+ * @returns The root atoms for the bucket map and the last ingested result.
  */
-export const createAdapterRegistry = (): AdapterRegistry => {
+export const createStorageAtoms = (): StorageAtoms => {
   return {
     bucketsAtom: atom<Buckets>(new Map<string, BucketAtom>()),
     rootResultAtom: atom<unknown>(undefined)
@@ -109,47 +109,47 @@ export const createAdapterRegistry = (): AdapterRegistry => {
 /**
  * Looks up the atom of a bucket.
  *
+ * @example
+ * findBucketAtom(store.get, storageAtoms, 'posts');
+ * // => the atom of 'posts', or undefined before the first post is written
+ *
  * @param get - Reads an atom: a store's `get`, or the `get` of a derived or
  *   write atom, which also makes that atom depend on what is read.
- * @param registry - The registry of the adapter.
+ * @param storageAtoms - The two root atoms of the graph.
  * @param entityType - The bucket.
  * @returns The bucket's atom, or `undefined` while the bucket holds no
  *   entity.
- *
- * @example
- * findBucketAtom(store.get, registry, 'posts');
- * // => the atom of 'posts', or undefined before the first post is written
  */
 export const findBucketAtom = (
   get: Getter,
-  registry: AdapterRegistry,
+  storageAtoms: StorageAtoms,
   entityType: string
 ): BucketAtom | undefined => {
-  return get(registry.bucketsAtom).get(entityType);
+  return get(storageAtoms.bucketsAtom).get(entityType);
 };
 
 /**
  * Looks up the atoms of an entity.
  *
+ * @example
+ * findEntityAtoms(store.get, storageAtoms, 'posts', 'p1');
+ * // => { fieldsAtom, listsAtom }
+ * findEntityAtoms(store.get, storageAtoms, 'posts', 'missing');
+ * // => undefined
+ *
  * @param get - Reads an atom (see `findBucketAtom`).
- * @param registry - The registry of the adapter.
+ * @param storageAtoms - The two root atoms of the graph.
  * @param entityType - The bucket the entity belongs to.
  * @param id - The id of the entity.
  * @returns The entity's atoms, or `undefined` when the entity is not stored.
- *
- * @example
- * findEntityAtoms(store.get, registry, 'posts', 'p1');
- * // => { fieldsAtom, listsAtom }
- * findEntityAtoms(store.get, registry, 'posts', 'missing');
- * // => undefined
  */
 export const findEntityAtoms = (
   get: Getter,
-  registry: AdapterRegistry,
+  storageAtoms: StorageAtoms,
   entityType: string,
   id: string
 ): EntityAtoms | undefined => {
-  const bucketAtom = findBucketAtom(get, registry, entityType);
+  const bucketAtom = findBucketAtom(get, storageAtoms, entityType);
 
   return bucketAtom ? get(bucketAtom).get(id) : undefined;
 };
@@ -165,31 +165,31 @@ export const findEntityAtoms = (
  *
  * The entity's atoms can be collected once nothing else holds them.
  *
- * @param store - A Jotai store or the `{ get, set }` of the current action.
- * @param registry - The registry of the adapter.
- * @param entityType - The bucket the entity belongs to.
- * @param id - The id of the entity.
- * @returns `true` when an entity was removed, `false` when there was none.
- *
  * @example
  * import { createBatchedWrite } from './create-batched-write';
  *
  * const removePost = createBatchedWrite((get, set, id: string) =>
- *   removeEntity({ get, set }, registry, 'posts', id)
+ *   removeEntity({ get, set }, storageAtoms, 'posts', id)
  * );
  *
  * // posts holds only p1.
- * removePost(store.set, 'p1');                 // => true
- * store.get(registry.bucketsAtom).has('posts'); // => false
- * removePost(store.set, 'p1');                 // => false, already gone
+ * removePost(store.set, 'p1');                      // => true
+ * store.get(storageAtoms.bucketsAtom).has('posts'); // => false
+ * removePost(store.set, 'p1');                      // => false, already gone
+ *
+ * @param store - A Jotai store or the `{ get, set }` of the current action.
+ * @param storageAtoms - The two root atoms of the graph.
+ * @param entityType - The bucket the entity belongs to.
+ * @param id - The id of the entity.
+ * @returns `true` when an entity was removed, `false` when there was none.
  */
 export const removeEntity = (
   store: AtomAccess,
-  registry: AdapterRegistry,
+  storageAtoms: StorageAtoms,
   entityType: string,
   id: string
 ): boolean => {
-  const buckets = store.get(registry.bucketsAtom);
+  const buckets = store.get(storageAtoms.bucketsAtom);
   const bucketAtom = buckets.get(entityType);
   if (!bucketAtom) {
     return false;
@@ -207,7 +207,7 @@ export const removeEntity = (
   if (remainingEntities.size === 0) {
     const remainingBuckets = new Map(buckets);
     remainingBuckets.delete(entityType);
-    store.set(registry.bucketsAtom, remainingBuckets);
+    store.set(storageAtoms.bucketsAtom, remainingBuckets);
   }
 
   return true;

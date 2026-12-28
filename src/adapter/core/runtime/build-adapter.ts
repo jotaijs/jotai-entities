@@ -5,16 +5,17 @@
  * into a cohesive GraphAdapterHandle ready for use.
  */
 
-import { createAdapterRegistry } from '../../common/atom-graph-registry';
-import { getValueAtPath } from '../../common/entity-store';
-import { createJotaiGraphStore } from '../../common/jotai-graph-store';
-import type { RelationResolver } from '../../common/schema-relations';
-import type { GraphAdapterHandle, GraphBucketMap, GraphSelectors } from '../types';
 import {
-  dedupeStringArray,
-  isStringArray
-} from '../../../utils/string-array';
+  createStorageAtoms,
+  type AtomAccess
+} from '../../common/atom-graph-registry';
+import { getValueAtPath } from '../../common/entity-store';
+import { prepareJotaiGraphStore } from '../../common/jotai-graph-store';
+import type { RelationResolver } from '../../common/schema-relations';
+import type { GraphStore } from '../../common/store-port';
 import type { AdapterStore } from '../../common/types';
+import type { GraphBucketMap, GraphSelectors } from '../types';
+import { dedupeStringArray, isStringArray } from '../../../utils/string-array';
 import { buildWritePrimitives } from './write-primitives';
 import {
   buildSelectors,
@@ -23,120 +24,180 @@ import {
   buildCrud,
   buildRelationOps
 } from './api';
-import type {
-  ReadEntityFn,
-  ReadRelationIdsFn,
-  BuildGraphRuntimeOutput,
-  BuildGraphRuntimeInput,
-  GraphAdapterWithIngest
-} from './types';
+import type { ReadEntityFn, ReadRelationIdsFn } from './types';
 
 /**
- * THE BOUNDARY between the runtime and the caller's types.
+ * Prepares the read and write operations of a graph.
  *
- * Everything this function builds is string-keyed: the registry holds plain
- * entity records under plain bucket names, and `result` is whatever the last
- * payload carried. `TBuckets` and `TResult` are the caller's description of
- * that content. They exist only at compile time, so no check at runtime could
- * confirm them.
+ * 1. Both use the same storage atoms so that selectors observe
+ *    the values written through the graph store.
+ * 2. Create the private action atoms, selector factories and their
+ *    caches once during graph preparation.
+ * 3. Individual selectors are created on demand and reused for
+ *    subsequent requests while their atom definitions remain alive.
  *
- * The function is therefore declared twice. The overload is what the rest of
- * the adapter sees; the implementation signature, typed with the default
- * (string-keyed) bucket map, is what the body is checked against. This is the
- * single place where the adapter's bucket and result types are asserted
- * instead of derived. Nothing below it needs a cast.
- *
- * @param input - The Jotai store and the relations the bound schema
- *   declares.
- * @returns The runtime (store, selectors, the atoms for the bucket list and
- *   the last result), the write primitives and the ingest entry point.
- *
- * @example
- * const { writePrimitives, ingestPayload } = buildGraphRuntime<Buckets, Result>({
- *   store: createStore(),
- *   relationResolver: createRelationResolver([postSchema])
- * });
+ * @template TBuckets The entity types indexed by bucket key.
+ * @template TResult The type of the normalized root result.
+ * @param relationResolver - The schema's relations for linked reads.
+ * @returns The graph store binding function and the read atoms.
  */
-function buildGraphRuntime<TBuckets extends GraphBucketMap, TResult>(
-  input: BuildGraphRuntimeInput
-): BuildGraphRuntimeOutput<TBuckets, TResult>;
-function buildGraphRuntime({
-  store,
-  relationResolver
-}: BuildGraphRuntimeInput): BuildGraphRuntimeOutput {
-  // The Jotai side: where values are kept. The write rules reach it only as
-  // a store port; the schema stays with the rules.
-  const registry = createAdapterRegistry();
-  const graphStore = createJotaiGraphStore(store, registry);
-  const selectors = buildSelectors(registry, relationResolver);
-  const writePrimitives = buildWritePrimitives(graphStore);
+function prepareJotaiGraph<TBuckets extends GraphBucketMap, TResult>(
+  relationResolver: RelationResolver
+): {
+  bindGraphStore: (atomAccess: AtomAccess) => GraphStore;
+  readAtoms: GraphSelectors<TBuckets, TResult>;
+};
+function prepareJotaiGraph(relationResolver: RelationResolver) {
+  const storageAtoms = createStorageAtoms();
+  const bindGraphStore = prepareJotaiGraphStore(storageAtoms);
+  const readAtoms = buildSelectors(storageAtoms, relationResolver);
 
-  const ingestPayload = buildIngest({
-    writeContext: { store: graphStore, relationResolver },
-    resultAtom: selectors.resultAtom
-  });
-
-  const runtime = {
-    store,
-    entityTypeKeysAtom: selectors.bucketKeysAtom,
-    resultAtom: registry.rootResultAtom,
-    selectors
-  };
-
-  return {
-    runtime,
-    writePrimitives,
-    ingestPayload
-  };
+  return { bindGraphStore, readAtoms };
 }
 
 /**
- * Builds the adapter handle and, next to it, the ingest entry point.
- * Internal: the adapters of a schema hand the entry point out as
- * `ingestPayload`, under the payload type of their schema. The handle itself
- * has no ingest.
+ * Prepares a graph for use through a Jotai store or inside a
+ * synchronous Jotai action.
+ *
+ * 1. `forStore` provides the graph operations and snapshot queries
+ *    for a given store. Each standalone write can notify subscribers
+ *    independently.
+ * 2. `forAtomAccess` allows graph operations to participate in an
+ *    existing Jotai action. Multiple graph operations and other atom
+ *    updates can then share a single write. Subscribers observe the
+ *    final state when the action completes.
+ *
+ * @template TBuckets The entity types indexed by bucket key.
+ * @template TResult The type of the normalized root result.
+ * @param relationResolver - Resolves bucket plans for this graph's schema.
+ * @returns The read atoms and the functions for binding graph operations.
  */
-export function buildGraphAdapterWithIngest<
-  TBuckets extends GraphBucketMap,
-  TResult = unknown
->(input: BuildGraphRuntimeInput): GraphAdapterWithIngest<TBuckets, TResult> {
-  const runtimeBuild = buildGraphRuntime<TBuckets, TResult>({
-    store: input.store,
-    relationResolver: input.relationResolver
-  });
-
-  const { runtime, writePrimitives, ingestPayload } = runtimeBuild;
-
-  /**
-   * Internal imperative entity snapshot reader.
-   * Do not use this helper in selector derivations (`get(...)` paths).
-   */
-  const readEntity: ReadEntityFn<TBuckets> = input => {
-    return runtime.store.get(
-      runtime.selectors.entityAtom(input.bucketKey, input.id)
-    );
-  };
-
-  const { relationResolver } = input;
-  const operationContext = { readEntity, writePrimitives, relationResolver };
-  const crud = buildCrud(operationContext);
-  const relationOps = buildRelationOps(operationContext);
-  const query = buildStoreQuery(
-    runtime.store,
-    runtime.selectors,
-    readEntity,
+export function prepareJotaiRuntime<TBuckets extends GraphBucketMap, TResult>(
+  relationResolver: RelationResolver
+) {
+  const { bindGraphStore, readAtoms } = prepareJotaiGraph<TBuckets, TResult>(
     relationResolver
   );
 
-  const graph: GraphAdapterHandle<TBuckets, TResult> = {
-    store: runtime.store,
-    query,
-    selectors: runtime.selectors,
-    crud,
-    relationOps
-  };
+  /**
+   * Allows graph operations to participate in an existing Jotai action
+   * without requiring a direct reference to the store.
+   *
+   * 1. `forStore` passes the store directly and reuses the returned
+   *    operations for the lifetime of the handle.
+   * 2. Inside a synchronous action, Jotai supplies `get` and `set`.
+   *    Passing them here ensures that graph operations use the store
+   *    executing the action and see changes made earlier in that action.
+   * 3. Each call creates a new storage binding, CRUD API, relation API
+   *    and ingest function. Bind once per action invocation and reuse
+   *    the returned operations throughout that action.
+   *
+   * @example
+   * // The post already exists.
+   * const editingAtom = atom(true);
+   *
+   * const saveAtom = atom(null, (get, set, title: string) => {
+   *   const { crud } = forAtomAccess({ get, set });
+   *
+   *   const saved = crud.update({
+   *     bucketKey: 'posts',
+   *     id: 'p1',
+   *     partial: { title }
+   *   });
+   *
+   *   if (saved) {
+   *     set(editingAtom, false);
+   *   }
+   *
+   *   return saved;
+   * });
+   *
+   * // Execute the action in this store.
+   * store.set(saveAtom, 'New title');
+   *
+   * @param atomAccess - The store or the current action's `get` and `set`.
+   * @returns The snapshot reader, CRUD methods, relation operations and ingest.
+   */
+  function forAtomAccess(atomAccess: AtomAccess) {
+    /**
+     * Reads the current state of an entity.
+     *
+     * 1. Inside an action, reads and writes must use the same store.
+     *    The `get` and `set` supplied by Jotai ensure this.
+     * 2. Inside derived atoms, use their own `get` to read the entity
+     *    atom directly so Jotai can track changes.
+     *
+     * @example
+     * // The post does not exist yet.
+     * const saveAtom = atom(null, (get, set) => {
+     *   const { ingestPayload, crud } = forAtomAccess({ get, set });
+     *
+     *   ingestPayload({
+     *     entities: {
+     *       posts: { p1: { id: 'p1', title: 'Draft' } }
+     *     },
+     *     result: ['p1']
+     *   });
+     *
+     *   // Before updating, `crud.update` calls `readEntity`.
+     *   // It finds the post we just created.
+     *   return crud.update({
+     *     bucketKey: 'posts',
+     *     id: 'p1',
+     *     partial: { title: 'Saved' }
+     *   });
+     * });
+     *
+     * store.set(saveAtom); // true
+     *
+     * @param input - The bucket key and id of the requested entity.
+     * @returns The current record with its lists, or `undefined` if missing.
+     */
+    const readEntity: ReadEntityFn<TBuckets> = ({ bucketKey, id }) =>
+      atomAccess.get(readAtoms.entityAtom(bucketKey, id));
 
-  return { graph, ingestPayload };
+    // All writes share this graph store for the lifetime of the binding.
+    // Jotai's get and set stay inside the binding.
+    const graphStore = bindGraphStore(atomAccess);
+    const writePrimitives = buildWritePrimitives<TBuckets>(graphStore);
+    const operationContext = { readEntity, writePrimitives, relationResolver };
+    const crud = buildCrud(operationContext);
+    const relationOps = buildRelationOps(operationContext);
+    const ingestPayload = buildIngest({
+      writeContext: { store: graphStore, relationResolver },
+      resultAtom: readAtoms.resultAtom
+    });
+    return { readEntity, crud, relationOps, ingestPayload };
+  }
+
+  /**
+   * Creates a graph handle for the supplied Jotai store.
+   *
+   * 1. Called once during adapter creation. All subsequent operations
+   *    and queries reuse the same binding.
+   * 2. Handles created from the same prepared graph share selector
+   *    atoms. Each store maintains its own values and subscriptions.
+   *
+   * @param store - The store used for all reads and writes.
+   * @returns The graph handle and its `ingestPayload` function.
+   */
+  function forStore(store: AdapterStore) {
+    const { readEntity, crud, relationOps, ingestPayload } =
+      forAtomAccess(store);
+    const query = buildStoreQuery(
+      store,
+      readAtoms,
+      readEntity,
+      relationResolver
+    );
+
+    return {
+      graph: { store, query, selectors: readAtoms, crud, relationOps },
+      ingestPayload
+    };
+  }
+
+  return { readAtoms, forAtomAccess, forStore };
 }
 
 /**
@@ -151,7 +212,7 @@ export function buildGraphAdapterWithIngest<
  * @template TBuckets The entity types indexed by bucket key.
  * @template TResult The type of the normalized root result.
  * @param store - The store used for snapshot reads.
- * @param readAtoms - The selectors for this store.
+ * @param readAtoms - The selectors shared by the graph's bindings.
  * @param readEntity - Reads a complete entity from this store.
  * @param relationResolver - Looks up the declared list paths for a bucket.
  * @returns The store's bucket queries and result reader.

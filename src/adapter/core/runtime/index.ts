@@ -1,7 +1,3 @@
-/**
- * Runtime module exports for the graph adapter.
- *
- * Provides the main entry point for building a graph adapter instance.
- */
+/** Each schema factory prepares a fresh runtime for its graph. */
 
-export { buildGraphAdapterWithIngest } from './build-adapter';
+export { prepareJotaiRuntime } from './build-adapter';

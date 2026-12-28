@@ -16,7 +16,7 @@ import type {
 } from '../common/types';
 import type { IngestedPayload } from './schema-bound';
 import type { GraphAdapterHandle } from './types';
-import { buildGraphAdapterWithIngest } from './runtime';
+import { prepareJotaiRuntime } from './runtime';
 
 // =====================================================================
 // The adapter on top of typed steps.
@@ -201,14 +201,13 @@ export const createTypedGraphAdapter = <
 }): BuilderGraphAdapter<F, ReachedEntities, WrittenEntities, Links> => {
   const { schema } = input;
 
-  const { graph, ingestPayload } = buildGraphAdapterWithIngest<
+  // The builder schema already provides the root plan.
+  const relationResolver = createPlanResolver([schema.node()]);
+  const runtime = prepareJotaiRuntime<
     TypedBucketMap<ReachedEntities, Links>,
     IdForm<F>
-  >({
-    store: input.store,
-    // What the runtime asks of a schema, read off the plan the root states.
-    relationResolver: createPlanResolver([schema.node()])
-  });
+  >(relationResolver);
+  const { graph, ingestPayload } = runtime.forStore(input.store);
 
   const ingest = (value: NestedForm<F>) => {
     const payload = normalize(value, schema);

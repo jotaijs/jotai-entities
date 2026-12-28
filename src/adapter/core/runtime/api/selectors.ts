@@ -7,7 +7,7 @@
 
 import type { GraphSelectors } from '../../types';
 
-import type { AdapterRegistry } from '../../../common/atom-graph-registry';
+import type { StorageAtoms } from '../../../common/atom-graph-registry';
 import type { RelationResolver } from '../../../common/schema-relations';
 import { createLinkedSelectors } from '../../linked-selectors';
 import { createGraphSelectors } from '../../selectors';
@@ -15,24 +15,25 @@ import { createGraphSelectors } from '../../selectors';
 /**
  * Builds every selector of one adapter.
  *
- * 1. The slice selectors read the registry and nothing else.
+ * 1. The slice selectors read from the storage atoms without a schema.
  * 2. The selector of linked entities is built on top of them, and reads
  *    the plan of the bound schema to know the relations.
  *
- * @param registry - The two root atoms of the adapter.
- * @param relationResolver - The look-up of a bucket's plan.
- * @returns The selectors of the adapter.
- *
  * @example
- * const selectors = buildSelectors(registry, createRelationResolver([post]));
+ * const relationResolver = createRelationResolver([post]);
+ * const selectors = buildSelectors(storageAtoms, relationResolver);
  * selectors.entityAtom('posts', 'p1');       // the stored entity
  * selectors.linkedEntityAtom('posts', 'p1'); // its relations as atoms
+ *
+ * @param storageAtoms - The two root atoms of the adapter.
+ * @param relationResolver - The look-up of a bucket's plan.
+ * @returns The selectors of the adapter.
  */
 export const buildSelectors = (
-  registry: AdapterRegistry,
+  storageAtoms: StorageAtoms,
   relationResolver: RelationResolver
 ): GraphSelectors => {
-  const sliceSelectors = createGraphSelectors(registry);
+  const sliceSelectors = createGraphSelectors(storageAtoms);
 
   return {
     ...sliceSelectors,

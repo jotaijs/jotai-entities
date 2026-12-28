@@ -23,7 +23,7 @@ import type { GraphAdapterWritePrimitives } from './types';
  *    relation paths required by each operation.
  *
  * @template TBuckets The entity types indexed by bucket key.
- * @param store - The graph store for this handle.
+ * @param store - The graph store for the current handle or action.
  * @returns The bound entity and relation write operations.
  */
 export const buildWritePrimitives = <TBuckets extends EntityBucketMap>(

@@ -90,15 +90,25 @@ literal notation and `createTypedGraphAdapter` for the builder notation.
 
 `createSchemaBoundGraphAdapter` (`core/schema-bound.ts`) compiles the plan
 of its schema, which locks the schema (see
-[The schema plan](#the-schema-plan)), and calls
-`buildGraphAdapterWithIngest` (`core/runtime/build-adapter.ts`), which puts
-an adapter together in this order:
+[The schema plan](#the-schema-plan)). Both schema factories call
+`prepareJotaiRuntime` (`core/runtime/build-adapter.ts`) to prepare a fresh
+graph, then bind it to the supplied store with `forStore`.
 
-1. `createAdapterRegistry()`: the two atoms the adapter owns.
-2. `createJotaiGraphStore(store, registry)`: the port, for this Jotai store.
-3. The selectors and the store's query API.
-4. CRUD and relation operations validate inputs against the schema before
-   calling the graph store. Ingest uses the store and the schema together.
+1. `prepareJotaiGraph` creates the two root storage atoms. It returns
+   `bindGraphStore` and `readAtoms`. The latter contains the read-only derived
+   atoms and cached atom factories exposed as `graph.selectors`.
+2. `prepareJotaiRuntime` adds the schema checks. Each `forAtomAccess` call
+   binds one `GraphStore` for CRUD, relation writes and ingest. Entity reads
+   use the same underlying store or action. An action's `get` and `set`
+   stay local to that action.
+3. `forStore` binds the operations to a full store and adds the queries.
+   The adapter exposes `ingestPayload` alongside the handle.
+
+The internal `forAtomAccess({ get, set })` path lets a synchronous action combine
+graph changes with UI writes. Use the same action's getter and setter throughout.
+A separate `store.set` or an `await` can expose intermediate values. Batching
+does not undo earlier writes when a later operation fails. The public factories
+still bind a store and do not expose this action path.
 
 A second entry, `createTypedGraphAdapter` (`core/typed-walk-bound.ts`), puts
 the same runtime around the schemas of the builder notation. It is exported
@@ -188,7 +198,8 @@ rootResultAtom                    the result of the last ingest      one per ada
 ```
 
 The adapter itself holds two atoms, `bucketsAtom` and `rootResultAtom`
-(`AdapterRegistry`). Every other atom is a value inside another atom.
+(`StorageAtoms`). The store reaches the remaining data atoms through
+the bucket and entity maps.
 
 ![The normalized data of the example, and which parts of it are an atom: one root atom, a bucket atom per bucket, a fields atom per entity and a list atom per list.](images/normalized-data-and-atoms.svg)
 
@@ -207,8 +218,11 @@ What follows from this layout:
 
 ## The Jotai side: writing
 
-`jotai-graph-store.ts` implements the port. Each write function of the port
-is one Jotai write atom:
+`prepareJotaiGraphStore(storageAtoms)` prepares three private action atoms
+and returns the `bindGraphStore` function directly.
+Each `createBatchedWrite` call keeps its action atom private and returns a
+function that invokes it with a supplied setter. `bindGraphStore(atomAccess)`
+uses the current getter and setter. The graph rules receive only a `GraphStore`.
 
 | Port operation | Write function | Changes |
 | --- | --- | --- |
@@ -216,14 +230,9 @@ is one Jotai write atom:
 | `removeEntity` | `applyEntityRemoval` | The entity and its bucket when the bucket becomes empty |
 | `writeIngest` | `applyIngest` | All changed buckets and the result if supplied |
 
-Three things this code does on purpose:
-
-1. **One call is one write atom.** Jotai notifies readers when a write atom
-   has finished, not after every `set` inside it. Measured in Jotai 3.0.2:
-   an entity's fields and its list stored with two separate `store.set`
-   calls notify a reader of the whole entity twice, and show it the new
-   fields next to the old list in between. Inside one write atom the reader
-   is notified once.
+1. **One synchronous write groups its changes.** A standalone operation uses
+   the store's setter. Passing an enclosing action's setter joins that write.
+   An ingest already groups all its bucket changes and the result this way.
 2. **A bucket's map is copied once per call.** An `ingest` of 1,000 new
    posts replaces the map of `posts` one time, not 1,000 times.
 3. **A data atom is created empty and then set.** A Jotai atom keeps its
