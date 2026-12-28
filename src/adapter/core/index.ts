@@ -14,4 +14,11 @@ export * from './types';
 export * from './schema-bound';
 export * from './typed-walk-bound';
 export { createGraphAdapter } from './graph-adapter';
-export * from '../common/crud-utils';
+export type {
+  CrudCreateInput,
+  CrudDeleteInput,
+  CrudEntityRef,
+  CrudUpdateInput,
+  CrudUpsertInput,
+  EntityCrudUtils
+} from '../common/crud-utils';
