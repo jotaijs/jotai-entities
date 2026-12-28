@@ -19,7 +19,7 @@ import type {
   RELATION_PATHS
 } from '../common/types';
 import type { GraphAdapterHandle } from './types';
-import { buildGraphAdapterWithIngest } from './runtime';
+import { prepareJotaiRuntime } from './runtime';
 
 /**
  * Ensures that the provided type conforms to an EntityRecord.
@@ -334,13 +334,8 @@ export function createSchemaBoundGraphAdapter<S extends SchemaNode>(
   const roots = [input.schema];
   const relationResolver = createRelationResolver(roots);
 
-  const { graph, ingestPayload } = buildGraphAdapterWithIngest<
-    TBuckets,
-    TResult
-  >({
-    store: input.store,
-    relationResolver
-  });
+  const runtime = prepareJotaiRuntime<TBuckets, TResult>(relationResolver);
+  const { graph, ingestPayload } = runtime.forStore(input.store);
 
   const normalizeWithSchema = (value: ExtractInputType<S>) => {
     return normalize(value, input.schema);

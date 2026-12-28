@@ -41,8 +41,8 @@ Object.freeze(NO_IDS);
  *    (`bucketRefAtom`, `entityRefAtom`). Nothing here keeps a data atom.
  * 5. Deliberately not generic. The store is keyed by plain strings and holds
  *    plain entity records, so that is what these selectors are typed with.
- *    The caller's bucket map is applied to the whole runtime in one place
- *    (`buildGraphRuntime`), not asserted atom by atom in here.
+ *    The `prepareJotaiGraph` overload applies the caller's bucket map
+ *    and result type to the read atoms in one place.
  *
  * @example
  * const selectors = createGraphSelectors(storageAtoms);

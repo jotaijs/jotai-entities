@@ -90,16 +90,25 @@ literal notation and `createTypedGraphAdapter` for the builder notation.
 
 `createSchemaBoundGraphAdapter` (`core/schema-bound.ts`) compiles the plan
 of its schema, which locks the schema (see
-[The schema plan](#the-schema-plan)), and calls
-`buildGraphAdapterWithIngest` (`core/runtime/build-adapter.ts`), which puts
-an adapter together in this order:
+[The schema plan](#the-schema-plan)). Both schema factories call
+`prepareJotaiRuntime` (`core/runtime/build-adapter.ts`) to prepare a fresh
+graph, then bind it to the supplied store with `forStore`.
 
-1. `createStorageAtoms()` creates the two root atoms.
-2. `prepareJotaiGraphStore(storageAtoms)` provides the function that binds
-   the graph store to the supplied Jotai store.
-3. The selectors and the store's query API.
-4. CRUD and relation operations validate inputs against the schema before
-   calling the graph store. Ingest uses the store and the schema together.
+1. `prepareJotaiGraph` creates the two root storage atoms. It returns
+   `bindGraphStore` and `readAtoms`. The latter contains the read-only derived
+   atoms and cached atom factories exposed as `graph.selectors`.
+2. `prepareJotaiRuntime` adds the schema checks. Each `forAtomAccess` call
+   binds one `GraphStore` for CRUD, relation writes and ingest. Entity reads
+   use the same underlying store or action. An action's `get` and `set`
+   stay local to that action.
+3. `forStore` binds the operations to a full store and adds the queries.
+   The adapter exposes `ingestPayload` alongside the handle.
+
+The internal `forAtomAccess({ get, set })` path lets a synchronous action combine
+graph changes with UI writes. Use the same action's getter and setter throughout.
+A separate `store.set` or an `await` can expose intermediate values. Batching
+does not undo earlier writes when a later operation fails. The public factories
+still bind a store and do not expose this action path.
 
 A second entry, `createTypedGraphAdapter` (`core/typed-walk-bound.ts`), puts
 the same runtime around the schemas of the builder notation. It is exported
