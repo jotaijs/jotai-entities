@@ -1,10 +1,8 @@
+import type { CrudEntityRef } from './crud-utils';
 import { getValueAtPath } from './entity-store';
-import {
-  declaredListRelationPaths,
-  type RelationResolver
-} from './schema-relations';
-import type { EntityRecord } from './types';
+import type { EntityBucketMap, EntityRecord } from './types';
 import { EntitiesError, InputErrorCode } from '../../normalizer/errors';
+import type { BucketPlan } from '../../normalizer/schema-plan';
 import { assertEntityId } from '../../normalizer/utils';
 import { describeValueKind } from '../../utils/type-utils';
 import { isArray, isPlainObject, isRecord } from '../../utils/guards';
@@ -22,66 +20,73 @@ import { isArray, isPlainObject, isRecord } from '../../utils/guards';
  */
 
 /**
- * Checks that the bound schema describes a bucket, and throws when it does
- * not.
+ * Checks that the schema declares the requested bucket.
+ * The caller must resolve `plan` for the same `bucketKey`.
  *
- * 1. A bucket is described when an entity schema with that key is one of the
- *    schema's roots or is referred to, directly or through other schemas, by
- *    one of them.
- * 2. A bucket that is described may be empty.
- * 3. The adapter keeps nothing outside its schema: without a description it
- *    cannot know which fields of an entity are relations.
- *
- * @param relationResolver - The relations the bound schema declares, by
- *   bucket. It answers `undefined` for a bucket the schema does not describe.
- * @param bucketKey - The bucket to check.
- * @returns Nothing.
- * @throws {EntitiesError} When the schema does not describe the bucket.
+ * 1. Reject an undefined plan. The resolver includes root buckets and
+ *    buckets reachable through their relations.
+ * 2. Accept any defined plan, even when the store has no entities for
+ *    this bucket. This check uses only the schema.
  *
  * @example
- * // The schema describes posts, and comments through posts.
- * assertKnownBucket(relationResolver, 'comments');
- * // passes
- * assertKnownBucket(relationResolver, 'drafts');
+ * // The schema reaches comments through posts.
+ * const plan = resolver('comments');
+ * assertDeclaredBucket(plan, 'comments');
+ * // Passes. The caller can now read plan.listPaths.
+ *
+ * @example
+ * assertDeclaredBucket(resolver('drafts'), 'drafts');
  * // EntitiesError: Bucket "drafts": the schema must describe the bucket.
+ *
+ * @param plan - The result of resolving the requested bucket.
+ * @param bucketKey - The bucket to name in the error.
+ * @returns Nothing. TypeScript narrows `plan` to `BucketPlan` on success.
+ * @throws {EntitiesError} If the schema does not declare the bucket.
  */
-export const assertKnownBucket = (
-  relationResolver: RelationResolver,
+export function assertDeclaredBucket(
+  plan: BucketPlan | undefined,
   bucketKey: string
-): void => {
-  if (relationResolver(bucketKey) === undefined) {
+): asserts plan is BucketPlan {
+  if (plan === undefined) {
     throw new EntitiesError({
       code: InputErrorCode.BUCKET_NOT_DESCRIBED,
       bucket: bucketKey
     });
   }
-};
+}
 
 /**
- * Checks that an entity of a payload carries the id it is stored under.
+ * Checks the key and id of one entity in a normalized payload.
+ * Ingest requires the entity to carry its own id.
  *
- * 1. The key is what the entity is found by, so it has to be an id: a string
- *    with content.
- * 2. The entity's own `id` has to be present and equal to that key. Two
- *    different ids for one entity would make it unclear which one a reader
- *    gets.
- *
- * @param bucketKey - The bucket the entity sits in.
- * @param key - The key the entity sits under inside that bucket.
- * @param entity - The entity record.
- * @returns Nothing.
- * @throws {EntitiesError} When the key or the entity's `id` is not an id, or
- *   when the two differ.
+ * 1. `assertEntityId` checks the dictionary key first.
+ * 2. `assertEntityId` checks that the entity has a non-empty string id.
+ * 3. Compare the id with the key. Both must identify the same entity.
  *
  * @example
  * assertEntityKeyMatchesId('posts', 'p1', { id: 'p1', title: 'Post 1' });
- * // passes
- * assertEntityKeyMatchesId('posts', 'p1', { id: 'p2', title: 'Post 1' });
- * // EntitiesError: Bucket "posts", key "p1": the id of the entity must equal
- * // its key, got "p2".
+ * // Passes.
+ *
+ * @example
+ * assertEntityKeyMatchesId('posts', '', { id: 'p1' });
+ * // EntitiesError: Bucket "posts": the id must be a non-empty string, got
+ * // an empty string.
+ *
+ * @example
  * assertEntityKeyMatchesId('posts', 'p1', { title: 'Post 1' });
  * // EntitiesError: Bucket "posts": the id must be a non-empty string, got
  * // undefined.
+ *
+ * @example
+ * assertEntityKeyMatchesId('posts', 'p1', { id: 'p2' });
+ * // EntitiesError: Bucket "posts", key "p1": the id of the entity must equal
+ * // its key, got "p2".
+ *
+ * @param bucketKey - The bucket containing the entity.
+ * @param key - The dictionary key under which the entity was supplied.
+ * @param entity - The entity stored under that key in the payload.
+ * @returns Nothing.
+ * @throws {EntitiesError} If the key or id is invalid, or the two differ.
  */
 export const assertEntityKeyMatchesId = (
   bucketKey: string,
@@ -105,28 +110,28 @@ export const assertEntityKeyMatchesId = (
 };
 
 /**
- * Checks that a record handed to a write carries no other id than the id of
- * the call.
+ * Checks that a CRUD record keeps the id of the call.
+ * The caller has already checked the entity reference.
  *
- * 1. A record without an `id` is accepted. The id of the call names the
- *    entity; the caller does not have to repeat it inside the record.
- * 2. A record whose `id` differs from the id of the call is rejected. The id
- *    of an entity cannot be changed by writing to it.
- *
- * @param bucketKey - The bucket of the entity the call names.
- * @param id - The id of the call.
- * @param record - The record handed to the write.
- * @returns Nothing.
- * @throws {EntitiesError} When the record carries another id.
+ * 1. Accept an omitted or explicitly `undefined` id. The call supplies it.
+ * 2. If the record supplies an id, require it to equal the id of the call.
  *
  * @example
  * assertRecordId('posts', 'p1', { title: 'Hello' });
- * // passes
+ * assertRecordId('posts', 'p1', { id: undefined });
  * assertRecordId('posts', 'p1', { id: 'p1', title: 'Hello' });
- * // passes
+ * // All three calls pass.
+ *
+ * @example
  * assertRecordId('posts', 'p1', { id: 'p2', title: 'Hello' });
  * // EntitiesError: Bucket "posts", id "p1": the id of the record must equal
  * // the id of the call, got "p2".
+ *
+ * @param bucketKey - The bucket named by the call.
+ * @param id - The validated id of the call.
+ * @param record - The entity or partial record supplied to the write.
+ * @returns Nothing.
+ * @throws {EntitiesError} If the record supplies a different id.
  */
 export const assertRecordId = (
   bucketKey: string,
@@ -146,34 +151,38 @@ export const assertRecordId = (
 };
 
 /**
- * Checks the fields of an entity that the schema declares as list relations.
+ * Checks the fields that the schema declares as list relations.
+ * The caller supplies the list paths for this bucket.
  *
- * 1. A declared field that is missing, `undefined` or `null` means "no list"
- *    and is accepted.
- * 2. Any other value has to be a list of string ids (`assertRelationIds`). A
- *    value that is not is never stored as plain data in the place of a list.
- * 3. Fields the schema does not declare as list relations are not looked at:
- *    they are plain data and may hold anything.
- *
- * @param bucketKey - The bucket of the entity.
- * @param entity - The entity record as it is about to be stored.
- * @param declaredPaths - The list-relation paths the schema declares for the
- *   bucket.
- * @returns Nothing.
- * @throws {EntitiesError} When a declared field holds something other than a
- *   list of string ids.
+ * 1. Read each declared path with `getValueAtPath`. Ignore other fields.
+ * 2. Skip a missing, `undefined` or `null` value.
+ * 3. For each remaining value, `assertRelationIds` requires an array of
+ *    non-empty string ids. An empty array is valid.
  *
  * @example
- * // The schema declares 'comments' as a list relation of posts.
- * assertDeclaredLists('posts', { id: 'p1', comments: ['c1'] }, ['comments']);
- * // passes
- * assertDeclaredLists('posts', { id: 'p1', comments: null }, ['comments']);
- * // passes: no list
- * assertDeclaredLists('posts', { id: 'p1', tags: [1, 2] }, ['comments']);
- * // passes: 'tags' is not declared
- * assertDeclaredLists('posts', { id: 'p1', comments: 'c1' }, ['comments']);
+ * const paths = ['comments'];
+ * assertDeclaredLists('posts', { comments: ['c1'] }, paths);
+ * assertDeclaredLists('posts', { comments: [] }, paths);
+ * assertDeclaredLists('posts', { comments: null }, paths);
+ * assertDeclaredLists('posts', { tags: [1, 2] }, paths);
+ * // All four calls pass. Only comments is a declared relation.
+ *
+ * @example
+ * assertDeclaredLists('posts', { comments: 'c1' }, ['comments']);
  * // EntitiesError: Bucket "posts", list "comments": the value must be a list
  * // of string ids, got string.
+ *
+ * @example
+ * assertDeclaredLists('posts', { comments: ['c1', ''] }, ['comments']);
+ * // EntitiesError: Bucket "posts", list "comments", index 1: the entry must
+ * // be a non-empty string, got an empty string.
+ *
+ * @param bucketKey - The bucket containing the record.
+ * @param entity - The record supplied to CRUD or ingest.
+ * @param declaredPaths - The list relation paths from the bucket plan.
+ * @returns Nothing.
+ * @throws {EntitiesError} If a checked value is not an array or contains
+ *   an invalid id.
  */
 export const assertDeclaredLists = (
   bucketKey: string,
@@ -190,88 +199,150 @@ export const assertDeclaredLists = (
   }
 };
 
+type EntityReference = CrudEntityRef<EntityBucketMap>;
+
 /**
- * Checks a normalized payload before any of it is stored.
+ * Checks the bucket and id of a CRUD or relation operation.
  *
- * 1. The whole payload is checked first, so a payload that breaks a rule
- *    stores nothing: not the entities before the faulty one, and not the
- *    result.
- * 2. Every bucket the payload names has to be described by the schema
- *    (`assertKnownBucket`).
- * 3. Every entity has to carry the id it is stored under
- *    (`assertEntityKeyMatchesId`).
- * 4. Every declared list relation of an entity has to be a list of string
- *    ids, or be absent (`assertDeclaredLists`).
- * 5. A bucket or an entity that is not a plain object is not checked. The
- *    ingest skips those.
+ * 1. Validate the bucket before the id so an undeclared bucket
+ *    takes precedence when both are invalid.
+ * 2. A valid reference does not require the entity to exist
+ *    in the store.
  *
- * @param relationResolver - The relations the bound schema declares.
- * @param buckets - The `entities` of the payload, by bucket key.
- * @returns Nothing.
- * @throws {EntitiesError} When the payload breaks one of the rules above.
- *
- * @example
- * assertIngestPayload(relationResolver, {
- *   posts: { p1: { id: 'p1', title: 'Post 1', comments: ['c1'] } },
- *   drafts: { d1: { id: 'd1' } }
- * });
- * // EntitiesError: Bucket "drafts": the schema must describe the bucket.
- *
- * @example
- * assertIngestPayload(relationResolver, {
- *   posts: { p1: { id: 'p1', title: 'Post 1', comments: ['c1', 7] } }
- * });
- * // EntitiesError: Bucket "posts", list "comments", index 1: the entry must be
- * // a non-empty string, got number.
+ * @param plan - The result of resolving `input.bucketKey` against the schema.
+ * @param input - The bucket key and id supplied by the operation.
+ * @returns Nothing. TypeScript narrows `plan` to `BucketPlan` on success.
+ * @throws {EntitiesError} If the bucket is undeclared or the id is invalid.
  */
-export const assertIngestPayload = (
-  relationResolver: RelationResolver,
-  buckets: Record<string, unknown>
+export function assertEntityReference(
+  plan: BucketPlan | undefined,
+  { bucketKey, id }: EntityReference
+): asserts plan is BucketPlan {
+  assertDeclaredBucket(plan, bucketKey);
+  assertEntityId(bucketKey, id);
+}
+
+/**
+ * Validates the record supplied to `create`, `update` or `upsert`.
+ *
+ * 1. The operation already supplies the entity id. If the record
+ *    also supplies an id, both must match.
+ * 2. Validate list relations using the same bucket plan that
+ *    determines how the record will be merged.
+ *
+ * @param plan - The bucket plan checked by `assertEntityReference`.
+ * @param input - The validated bucket key and id of the call.
+ * @param record - `entity` for create or `partial` for update and upsert.
+ * @returns Nothing.
+ * @throws {EntitiesError} If the record id differs or a declared list is invalid.
+ */
+export function assertEntityRecord(
+  plan: BucketPlan,
+  { bucketKey, id }: EntityReference,
+  record: EntityRecord
+): void {
+  assertRecordId(bucketKey, id, record);
+  assertDeclaredLists(bucketKey, record, plan.listPaths);
+}
+
+/**
+ * Checks the owner reference and ids supplied to a relation write.
+ *
+ * 1. Validate the owner's bucket and id before checking the
+ *    supplied relation ids.
+ * 2. Invalid input is reported even when the owner does not
+ *    exist or the relation path is undeclared.
+ *
+ * @param plan - The result of resolving the owner's bucket.
+ * @param input - The owner reference, relation path and supplied ids.
+ * @returns Nothing.
+ * @throws {EntitiesError} If the reference or list of ids is invalid.
+ */
+export const assertRelationWriteInput = (
+  plan: BucketPlan | undefined,
+  input: EntityReference & { relationPath: string; ids: unknown }
 ): void => {
-  for (const [bucketKey, bucket] of Object.entries(buckets)) {
-    assertKnownBucket(relationResolver, bucketKey);
-
-    if (!isRecord(bucket)) {
-      continue;
-    }
-
-    const declaredPaths = declaredListRelationPaths(relationResolver, bucketKey);
-
-    for (const [key, entity] of Object.entries(bucket)) {
-      if (!isPlainObject(entity)) {
-        continue;
-      }
-
-      assertEntityKeyMatchesId(bucketKey, key, entity);
-      assertDeclaredLists(bucketKey, entity, declaredPaths);
-    }
-  }
+  assertEntityReference(plan, input);
+  assertRelationIds(input.bucketKey, input.relationPath, input.ids);
 };
 
 /**
- * Checks the ids handed to a relation list, and throws when one cannot be an
- * id.
+ * Checks one bucket in a normalized payload before any store access.
  *
- * 1. Every entry is a string with content, like the id of an entity.
- * 2. The message names the bucket, the list and the first entry that breaks
- *    the rule.
+ * 1. The schema must declare the bucket even when its value is
+ *    empty or null.
+ * 2. Skip bucket values that are not objects and entity values
+ *    that are not plain objects.
+ * 3. Each remaining entity must carry an id matching its key
+ *    and satisfy the bucket's declared list relations.
+ *
+ * @example
+ * const plan = resolver('posts');
+ * assertIngestBucket(plan, 'posts', {
+ *   p1: { id: 'p1', comments: ['c1'] }, // Validated
+ *   p2: null                            // Skipped
+ * });
+ *
+ * @param plan - The result of resolving this bucket against the schema.
+ * @param bucketKey - The bucket name in the payload.
+ * @param bucket - The value under that name.
+ * @returns Nothing. TypeScript narrows `plan` to `BucketPlan` on success.
+ * @throws {EntitiesError} If the bucket is undeclared, a checked key or id
+ *   is invalid, an id differs from its key, or a declared list is invalid.
+ */
+export function assertIngestBucket(
+  plan: BucketPlan | undefined,
+  bucketKey: string,
+  bucket: unknown
+): asserts plan is BucketPlan {
+  assertDeclaredBucket(plan, bucketKey);
+  if (!isRecord(bucket)) {
+    return;
+  }
+
+  for (const [key, entity] of Object.entries(bucket)) {
+    if (!isPlainObject(entity)) {
+      continue;
+    }
+
+    assertEntityKeyMatchesId(bucketKey, key, entity);
+    assertDeclaredLists(bucketKey, entity, plan.listPaths);
+  }
+}
+
+/**
+ * Checks an array of ids supplied for a relation.
+ * Callers that allow missing or null list fields skip them before this check.
+ *
+ * 1. `isArray` requires an array. An empty array passes.
+ * 2. Check each element in order. Report the first entry that is not a
+ *    non-empty string, including its zero-based index.
+ *
+ * @example
+ * assertRelationIds('posts', 'comments', []);
+ * assertRelationIds('posts', 'comments', ['c1', 'c2']);
+ * // Both calls pass.
+ *
+ * @example
+ * assertRelationIds('posts', 'comments', null);
+ * // EntitiesError: Bucket "posts", list "comments": the value must be a list
+ * // of string ids, got null.
+ *
+ * @example
+ * assertRelationIds('posts', 'comments', ['c1', 7]);
+ * // EntitiesError: Bucket "posts", list "comments", index 1: the entry must
+ * // be a non-empty string, got number.
+ *
+ * @example
+ * assertRelationIds('posts', 'comments', ['c1', '']);
+ * // EntitiesError: Bucket "posts", list "comments", index 1: the entry must
+ * // be a non-empty string, got an empty string.
  *
  * @param bucketKey - The bucket of the entity that owns the list.
  * @param relationPath - The path of the list inside the entity.
- * @param ids - The value handed in as the list of ids.
+ * @param ids - The value supplied as the list of ids.
  * @returns Nothing.
- * @throws {EntitiesError} When `ids` is not a list, or an entry is not a string
- *   with content.
- *
- * @example
- * assertRelationIds('posts', 'comments', ['c1', 'c2']);
- * // passes
- * assertRelationIds('posts', 'comments', ['c1', 7]);
- * // EntitiesError: Bucket "posts", list "comments", index 1: the entry must be
- * // a non-empty string, got number.
- * assertRelationIds('posts', 'comments', ['c1', '']);
- * // EntitiesError: Bucket "posts", list "comments", index 1: the entry must be
- * // a non-empty string, got an empty string.
+ * @throws {EntitiesError} If the value is not an array or an id is invalid.
  */
 export const assertRelationIds = (
   bucketKey: string,

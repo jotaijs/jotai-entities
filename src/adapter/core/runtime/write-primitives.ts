@@ -8,43 +8,31 @@
 import {
   applyEntityMergePatch,
   applyRelationOps,
-  deleteEntityPatch,
-  type GraphWriteContext
+  deleteEntityPatch
 } from '../../common/normalizer-core-adapter';
+import type { GraphStore } from '../../common/store-port';
 import type { EntityBucketMap } from '../../common/types';
 import type { GraphAdapterWritePrimitives } from './types';
 
 /**
- * Builds the three write primitives the CRUD and relation APIs are made of.
+ * Binds the write operations to a single graph store.
  *
- * 1. Each primitive runs one write rule.
- * 2. `deleteEntity` hands back the answer of its rule: whether an entity
- *    was removed. The other two answer nothing.
+ * 1. CRUD and relation operations share the same store without
+ *    having to pass it on every call.
+ * 2. The caller validates the input and supplies the declared
+ *    relation paths required by each operation.
  *
- * @param input - What the primitives are built from.
- * @param input.writeContext - The store port and the schema's relations,
- *   handed to every write rule.
- * @returns `applyEntityMergePatch`, `applyRelationOps` and `deleteEntity`.
- *
- * @example
- * const { applyEntityMergePatch } = buildWritePrimitives({ writeContext });
- *
- * // stored: posts/p1 = { id: 'p1', title: 'Post 1' }
- * applyEntityMergePatch({
- *   bucketKey: 'posts',
- *   id: 'p1',
- *   partial: { title: 'Post 1' }
- * });
- * // Nothing is written: the title is stored already.
+ * @template TBuckets The entity types indexed by bucket key.
+ * @param store - The graph store for this handle.
+ * @returns The bound entity and relation write operations.
  */
-export const buildWritePrimitives = <TBuckets extends EntityBucketMap>(input: {
-  writeContext: GraphWriteContext;
-}): GraphAdapterWritePrimitives<TBuckets> => {
-  const { writeContext } = input;
+export const buildWritePrimitives = <TBuckets extends EntityBucketMap>(
+  store: GraphStore
+): GraphAdapterWritePrimitives<TBuckets> => ({
+  applyEntityMergePatch: (patch, listPaths) =>
+    applyEntityMergePatch(store, patch, listPaths),
 
-  return {
-    applyEntityMergePatch: patch => applyEntityMergePatch(writeContext, patch),
-    applyRelationOps: patch => applyRelationOps(writeContext, patch),
-    deleteEntity: patch => deleteEntityPatch(writeContext, patch)
-  };
-};
+  applyRelationOps: patch => applyRelationOps(store, patch),
+
+  deleteEntity: patch => deleteEntityPatch(store, patch)
+});

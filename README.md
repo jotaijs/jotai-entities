@@ -843,7 +843,7 @@ graph.crud.upsert({
   id: 'p2',
   partial: { title: 'Post 2', author: 'u1', comments: [] }
 });
-// => { created: true } the first time, { created: false } afterwards
+// => true whether posts/p2 is new, updated or unchanged
 
 graph.crud.remove({ bucketKey: 'posts', id: 'p2' });
 // => true; false when there was nothing to remove
@@ -890,7 +890,7 @@ Whether it was carried out:
 | --- | --- | --- |
 | `crud.create` | the entity does not exist yet | `true`, otherwise `false` |
 | `crud.update` | the entity exists | `true`, otherwise `false` |
-| `crud.upsert` | always | `{ created: true }` when the entity was new, `{ created: false }` when it existed |
+| `crud.upsert` | for every valid input | `true` |
 | `crud.remove` | the entity exists | `true`, otherwise `false` |
 | `appendIds`, `prependIds`, `removeIds` | the entity exists, the field is a list relation of the schema, and `ids` is not empty | `true`, otherwise `false` |
 | `replaceIds` | the entity exists and the field is a list relation of the schema; an empty `ids` empties the list | `true`, otherwise `false` |

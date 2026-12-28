@@ -7,20 +7,14 @@
 
 import { createAdapterRegistry } from '../../common/atom-graph-registry';
 import { getValueAtPath } from '../../common/entity-store';
-import {
-  assertDeclaredLists,
-  assertKnownBucket,
-  assertRecordId
-} from '../../common/input-rules';
 import { createJotaiGraphStore } from '../../common/jotai-graph-store';
-import type { GraphWriteContext } from '../../common/normalizer-core-adapter';
-import { declaredListRelationPaths } from '../../common/schema-relations';
-import { assertEntityId } from '../../../normalizer/utils';
-import type { GraphAdapterHandle, GraphBucketMap } from '../types';
+import type { RelationResolver } from '../../common/schema-relations';
+import type { GraphAdapterHandle, GraphBucketMap, GraphSelectors } from '../types';
 import {
   dedupeStringArray,
   isStringArray
 } from '../../../utils/string-array';
+import type { AdapterStore } from '../../common/types';
 import { buildWritePrimitives } from './write-primitives';
 import {
   buildSelectors,
@@ -30,14 +24,11 @@ import {
   buildRelationOps
 } from './api';
 import type {
-  AssertEntityRecordFn,
-  AssertEntityRefFn,
   ReadEntityFn,
   ReadRelationIdsFn,
   BuildGraphRuntimeOutput,
   BuildGraphRuntimeInput,
-  GraphAdapterWithIngest,
-  IsListRelationPathFn
+  GraphAdapterWithIngest
 } from './types';
 
 /**
@@ -55,20 +46,10 @@ import type {
  * single place where the adapter's bucket and result types are asserted
  * instead of derived. Nothing below it needs a cast.
  *
- * What it builds, in the order of the body:
- *
- * 1. The Jotai side: a registry, and the store port on top of it.
- * 2. The write context: that port and the schema's relations. It is all the
- *    write rules get.
- * 3. The read side: the selectors, built on the registry.
- * 4. The write primitives and the ingest entry point, built on the write
- *    context.
- *
  * @param input - The Jotai store and the relations the bound schema
  *   declares.
  * @returns The runtime (store, selectors, the atoms for the bucket list and
- *   the last result), the write primitives, the ingest entry
- *   point and the check for declared list-relation paths.
+ *   the last result), the write primitives and the ingest entry point.
  *
  * @example
  * const { writePrimitives, ingestPayload } = buildGraphRuntime<Buckets, Result>({
@@ -86,22 +67,12 @@ function buildGraphRuntime({
   // The Jotai side: where values are kept. The write rules reach it only as
   // a store port; the schema stays with the rules.
   const registry = createAdapterRegistry();
-  const writeContext: GraphWriteContext = {
-    store: createJotaiGraphStore(store, registry),
-    relationResolver
-  };
-
-  const isListRelationPath: IsListRelationPathFn = (bucketKey, relationPath) => {
-    return declaredListRelationPaths(relationResolver, bucketKey).includes(
-      relationPath
-    );
-  };
+  const graphStore = createJotaiGraphStore(store, registry);
   const selectors = buildSelectors(registry, relationResolver);
-
-  const writePrimitives = buildWritePrimitives({ writeContext });
+  const writePrimitives = buildWritePrimitives(graphStore);
 
   const ingestPayload = buildIngest({
-    writeContext,
+    writeContext: { store: graphStore, relationResolver },
     resultAtom: selectors.resultAtom
   });
 
@@ -115,8 +86,7 @@ function buildGraphRuntime({
   return {
     runtime,
     writePrimitives,
-    ingestPayload,
-    isListRelationPath
+    ingestPayload
   };
 }
 
@@ -135,8 +105,7 @@ export function buildGraphAdapterWithIngest<
     relationResolver: input.relationResolver
   });
 
-  const { runtime, writePrimitives, ingestPayload, isListRelationPath } =
-    runtimeBuild;
+  const { runtime, writePrimitives, ingestPayload } = runtimeBuild;
 
   /**
    * Internal imperative entity snapshot reader.
@@ -148,20 +117,65 @@ export function buildGraphAdapterWithIngest<
     );
   };
 
+  const { relationResolver } = input;
+  const operationContext = { readEntity, writePrimitives, relationResolver };
+  const crud = buildCrud(operationContext);
+  const relationOps = buildRelationOps(operationContext);
+  const query = buildStoreQuery(
+    runtime.store,
+    runtime.selectors,
+    readEntity,
+    relationResolver
+  );
+
+  const graph: GraphAdapterHandle<TBuckets, TResult> = {
+    store: runtime.store,
+    query,
+    selectors: runtime.selectors,
+    crud,
+    relationOps
+  };
+
+  return { graph, ingestPayload };
+}
+
+/**
+ * Builds the graph's snapshot queries for a bound store.
+ *
+ * 1. Each read returns the current value without subscribing to changes.
+ * 2. After a write, call the same method again on the existing query
+ *    handle to obtain the latest value.
+ * 3. To receive updates automatically, subscribe to the corresponding
+ *    selector atom.
+ *
+ * @template TBuckets The entity types indexed by bucket key.
+ * @template TResult The type of the normalized root result.
+ * @param store - The store used for snapshot reads.
+ * @param readAtoms - The selectors for this store.
+ * @param readEntity - Reads a complete entity from this store.
+ * @param relationResolver - Looks up the declared list paths for a bucket.
+ * @returns The store's bucket queries and result reader.
+ */
+function buildStoreQuery<TBuckets extends GraphBucketMap, TResult>(
+  store: AdapterStore,
+  readAtoms: GraphSelectors<TBuckets, TResult>,
+  readEntity: ReadEntityFn<TBuckets>,
+  relationResolver: RelationResolver
+) {
   /**
-   * Internal imperative relation-id snapshot reader.
-   * Selector consumers must read `relationIdListAtom` directly to keep
-   * reactive dependencies narrow and predictable.
+   * Reads the current ids of a declared list relation.
+   *
+   * 1. The caller has already checked the relation path against the schema.
+   * 2. An empty stored list is a valid result. Only when the list is
+   *    missing do we fall back to the entity field and remove duplicate ids.
+   * 3. For reactive reads, use `relationIdListAtom` directly.
+   *
+   * @param input - The bucket, entity id and declared list path.
+   * @returns The current ids, or an empty array when none are available.
    */
   const readRelationIds: ReadRelationIdsFn<TBuckets> = (input): string[] => {
-    // A field the schema does not declare as a list relation has no relation
-    // ids, even if it happens to hold an array of strings.
-    if (!isListRelationPath(input.bucketKey, input.relationPath)) {
-      return [];
-    }
-
-    const relationIds = runtime.store.get(
-      runtime.selectors.relationIdListAtom(
+    const relationIds = store.get(
+      readAtoms.relationIdListAtom(
         input.bucketKey,
         input.id,
         input.relationPath
@@ -185,50 +199,11 @@ export function buildGraphAdapterWithIngest<
     return dedupeStringArray(fallbackPathValue);
   };
 
-  // The check every CRUD and relation operation runs first.
-  const assertEntityRef: AssertEntityRefFn = (bucketKey, id) => {
-    assertKnownBucket(input.relationResolver, bucketKey);
-    assertEntityId(bucketKey, id);
-  };
-
-  // The check every CRUD write runs on its record, right after
-  // `assertEntityRef`.
-  const assertEntityRecord: AssertEntityRecordFn = (bucketKey, id, record) => {
-    assertRecordId(bucketKey, id, record);
-    assertDeclaredLists(
-      bucketKey,
-      record,
-      declaredListRelationPaths(input.relationResolver, bucketKey)
-    );
-  };
-
-  const crud = buildCrud({
+  return buildQuery({
+    store,
+    readAtoms,
     readEntity,
-    writePrimitives,
-    assertEntityRef,
-    assertEntityRecord
+    readRelationIds,
+    relationResolver
   });
-
-  const query = buildQuery({
-    runtime,
-    readEntity,
-    readRelationIds
-  });
-
-  const relationOps = buildRelationOps({
-    readEntity,
-    writePrimitives,
-    isListRelationPath,
-    assertEntityRef
-  });
-
-  const graph: GraphAdapterHandle<TBuckets, TResult> = {
-    store: runtime.store,
-    query,
-    selectors: runtime.selectors,
-    crud,
-    relationOps
-  };
-
-  return { graph, ingestPayload };
 }

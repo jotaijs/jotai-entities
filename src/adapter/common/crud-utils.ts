@@ -14,8 +14,8 @@ import type {
  * | -------- | ------ | ----------------------- | ----------------------- |
  * | `create` | whole  | stores it               | writes nothing          |
  * |          |        | => `true`               | => `false`              |
- * | `upsert` | whole  | stores it               | writes over it          |
- * |          |        | => `{ created: true }`  | => `{ created: false }` |
+ * | `upsert` | whole  | stores it               | merges it               |
+ * |          |        | => `true`               | => `true`               |
  * | `update` | a part | writes nothing          | writes over it          |
  * |          |        | => `false`              | => `true`               |
  *
@@ -58,27 +58,25 @@ import type {
  * // refused by the type: Property 'author' is missing
  * ```
  *
- * `upsert` stores the entity, new or not:
+ * `upsert` creates or updates an entity.
  *
- * 1. It asks for what `create` asks for, the whole entity, because where
- *    no entity is stored under the id it creates one.
- * 2. Where an entity is stored under the id, it writes over it, where
- *    `create` writes nothing: the fields of the call are written over the
- *    stored ones, a field the entity type marks optional and the call
- *    leaves out is kept, and a list is replaced as a whole.
- * 3. The answer says which of the two happened: `{ created }`.
+ * 1. If the entity is missing, `upsert` creates it. Like `create`, it
+ *    requires the whole entity.
+ * 2. If the entity exists, `upsert` merges the supplied fields into it.
+ *    It keeps omitted optional fields and replaces supplied lists in full.
+ * 3. Both cases return `true`, even when the stored values stay the same.
  *
  * ```ts
  * graph.crud.upsert({
  *   bucketKey: 'comments', id: 'c3', partial: { body: 'third', author: 'u2' }
  * });
- * // => { created: false }
+ * // => true — existing comment updated
  * //    comments/c3 = { id: 'c3', body: 'third', author: 'u2' }
  *
  * graph.crud.upsert({
  *   bucketKey: 'comments', id: 'c5', partial: { body: 'fifth', author: 'u1' }
  * });
- * // => { created: true }
+ * // => true — new comment created
  * //    comments/c5 = { id: 'c5', body: 'fifth', author: 'u1' }
  * ```
  *
@@ -189,7 +187,7 @@ export type CrudCreateInput<
  *    `create` does.
  * 2. Where one is stored, it writes over it: an optional field the call
  *    leaves out is kept, and a list is replaced as a whole.
- * 3. It answers `{ created }`: whether the entity was new.
+ * 3. It returns `true` in both cases.
  *
  * The top of this file compares `create`, `upsert` and `update`.
  */
@@ -234,9 +232,10 @@ type CrudReadAccess<TBuckets extends EntityBucketMap> = {
   ) => TBuckets[K] | undefined;
 };
 
-type CrudWriteAccess<TBuckets extends EntityBucketMap> = {
+export type CrudWriteAccess<TBuckets extends EntityBucketMap> = {
   applyEntityMergePatch: <K extends BucketKey<TBuckets>>(
-    patch: EntityMergePatch<TBuckets, K>
+    patch: EntityMergePatch<TBuckets, K>,
+    listPaths: readonly string[]
   ) => void;
   deleteEntity: <K extends BucketKey<TBuckets>>(
     patch: DeleteEntityPatch<TBuckets, K>
@@ -252,7 +251,7 @@ type CrudWriteAccess<TBuckets extends EntityBucketMap> = {
  * | -------- | ------------------------- | ------------------------------ |
  * | `create` | the entity does not exist | `true`, otherwise `false`      |
  * | `update` | the entity exists         | `true`, otherwise `false`      |
- * | `upsert` | always                    | `{ created }`: was it new      |
+ * | `upsert` | for every valid input     | `true`                         |
  * | `remove` | the entity exists         | `true`, otherwise `false`      |
  *
  * 1. `false` says the call was not carried out. Nothing was written.
@@ -269,12 +268,11 @@ type CrudWriteAccess<TBuckets extends EntityBucketMap> = {
  * crud.update({ bucketKey: 'posts', id: 'p9', partial: { title: 'Hello' } });
  * // => false: posts/p9 does not exist
  * crud.upsert({ bucketKey: 'posts', id: 'p9', partial: { title: 'New' } });
- * // => { created: true }
+ * // => true
  */
 export type EntityCrudUtils<
   TBuckets extends EntityBucketMap = EntityBucketMap,
-  // What a write answers when its input broke a rule. The adapter's `crud`
-  // answers `undefined`; `createCrudUtils` has no input rules: `never`.
+  // The adapter returns `undefined` when a write fails input validation.
   TRejected = undefined
 > = {
   create: <K extends BucketKey<TBuckets>>(
@@ -296,7 +294,7 @@ export type EntityCrudUtils<
   ) => boolean | TRejected;
   upsert: <K extends BucketKey<TBuckets>>(
     input: CrudUpsertInput<TBuckets, K>
-  ) => { created: boolean } | TRejected;
+  ) => boolean | TRejected;
   remove: <K extends BucketKey<TBuckets>>(
     input: CrudDeleteInput<TBuckets, K>
   ) => boolean | TRejected;
@@ -342,58 +340,126 @@ const ensureIdImmutability = <TRecord extends EntityRecord>(
   };
 };
 
+/**
+ * Creates the internal CRUD operations for a graph.
+ *
+ * 1. The caller validates each input against the schema before
+ *    invoking these operations.
+ * 2. `create`, `update` and `upsert` reuse the declared list paths
+ *    from validation so the merge requires no additional schema lookup.
+ *
+ * @template TBuckets The entity types indexed by bucket key.
+ * @param readAccess - Reads entity snapshots from the graph.
+ * @param writeAccess - Merges and removes entities from the graph.
+ * @returns The CRUD operations for validated input.
+ */
 export const createCrudUtils = <TBuckets extends EntityBucketMap>(
   readAccess: CrudReadAccess<TBuckets>,
   writeAccess: CrudWriteAccess<TBuckets>
-): EntityCrudUtils<TBuckets, never> => {
+) => {
   return {
-    create: input => {
+    /**
+     * Creates an entity only when its id is available in the bucket.
+     *
+     * If the id is already in use, the merge is skipped to preserve
+     * the existing entity and its relations.
+     *
+     * @template K The bucket key that determines the entity type.
+     * @param input - The validated reference and complete entity.
+     * @param listPaths - The declared list relation paths of the bucket.
+     * @returns `true` if created, `false` if the entity already exists.
+     */
+    create: <K extends BucketKey<TBuckets>>(
+      input: CrudCreateInput<TBuckets, K>,
+      listPaths: readonly string[]
+    ) => {
       const existingEntity = readAccess.getEntity(input.bucketKey, input.id);
       if (existingEntity) {
         return false;
       }
 
-      writeAccess.applyEntityMergePatch({
-        bucketKey: input.bucketKey,
-        id: input.id,
-        partial: ensureIdImmutability(input.id, input.entity)
-      });
+      writeAccess.applyEntityMergePatch(
+        {
+          bucketKey: input.bucketKey,
+          id: input.id,
+          partial: ensureIdImmutability(input.id, input.entity)
+        },
+        listPaths
+      );
 
       return true;
     },
 
-    read: input => {
+    read: <K extends BucketKey<TBuckets>>(
+      input: CrudEntityRef<TBuckets, K>
+    ) => {
       return readAccess.getEntity(input.bucketKey, input.id);
     },
 
-    update: input => {
+    /**
+     * Updates an entity only when it already exists in the bucket.
+     *
+     * If the entity is missing, the merge is skipped to prevent
+     * creating an incomplete entity from a partial record.
+     *
+     * @template K The bucket key that determines the entity type.
+     * @param input - The validated reference and partial record.
+     * @param listPaths - The declared list relation paths of the bucket.
+     * @returns `true` if the entity exists, even when its values remain
+     *   unchanged. Returns `false` if the entity is missing.
+     */
+    update: <K extends BucketKey<TBuckets>>(
+      input: CrudUpdateInput<TBuckets, K>,
+      listPaths: readonly string[]
+    ) => {
       const existingEntity = readAccess.getEntity(input.bucketKey, input.id);
       if (!existingEntity) {
         return false;
       }
 
-      writeAccess.applyEntityMergePatch({
-        bucketKey: input.bucketKey,
-        id: input.id,
-        partial: ensureIdImmutability(input.id, input.partial)
-      });
+      writeAccess.applyEntityMergePatch(
+        {
+          bucketKey: input.bucketKey,
+          id: input.id,
+          partial: ensureIdImmutability(input.id, input.partial)
+        },
+        listPaths
+      );
 
       return true;
     },
 
-    upsert: input => {
-      const created = !readAccess.getEntity(input.bucketKey, input.id);
+    /**
+     * Creates an entity if it is missing or updates it if it exists.
+     *
+     * 1. If the entity is missing, create it from the supplied record.
+     * 2. If the entity exists, update the supplied fields and keep
+     *    the omitted fields unchanged.
+     *
+     * @template K The bucket key that determines the entity type.
+     * @param input - The validated reference and complete entity.
+     * @param listPaths - The declared list relation paths of the bucket.
+     * @returns `true` in both cases, even when nothing changes.
+     */
+    upsert: <K extends BucketKey<TBuckets>>(
+      input: CrudUpsertInput<TBuckets, K>,
+      listPaths: readonly string[]
+    ) => {
+      writeAccess.applyEntityMergePatch(
+        {
+          bucketKey: input.bucketKey,
+          id: input.id,
+          partial: ensureIdImmutability(input.id, input.partial)
+        },
+        listPaths
+      );
 
-      writeAccess.applyEntityMergePatch({
-        bucketKey: input.bucketKey,
-        id: input.id,
-        partial: ensureIdImmutability(input.id, input.partial)
-      });
-
-      return { created };
+      return true;
     },
 
-    remove: input => {
+    remove: <K extends BucketKey<TBuckets>>(
+      input: CrudDeleteInput<TBuckets, K>
+    ) => {
       return writeAccess.deleteEntity(input);
     }
   };

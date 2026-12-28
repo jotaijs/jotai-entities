@@ -134,12 +134,21 @@ export const createRelationResolver = (
 ): RelationResolver => createPlanResolver(roots.map(prepareSchemasOf));
 
 /**
- * The list-relation paths declared for a bucket.
+ * Returns true when the schema declares this path as a list of entities.
  *
- * `[]` when the schema declares no list relation for this bucket, or does not
- * know the bucket at all.
+ * 1. An unknown bucket has no plan and therefore no declared lists.
+ * 2. For a known bucket, match the full path against the plan's list paths.
+ *
+ * @example
+ * const plan = resolver('posts');
+ * isListRelationPath(plan, 'comments'); // true
+ * isListRelationPath(plan, 'tags');     // false for plain tags
+ *
+ * @param plan - The resolved bucket plan, or `undefined` for an unknown bucket.
+ * @param relationPath - The field path to check, including any parent fields.
+ * @returns `true` only for a declared list relation.
  */
-export const declaredListRelationPaths = (
-  resolver: RelationResolver,
-  bucketKey: string
-): readonly string[] => resolver(bucketKey)?.listPaths ?? [];
+export const isListRelationPath = (
+  plan: BucketPlan | undefined,
+  relationPath: string
+): boolean => plan?.listPaths.includes(relationPath) ?? false;
