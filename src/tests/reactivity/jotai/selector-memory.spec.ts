@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'vitest';
 import { atom, createStore } from 'jotai/vanilla';
-import { createAdapterRegistry } from '../../../adapter/common/atom-graph-registry';
-import { createJotaiGraphStore } from '../../../adapter/common/jotai-graph-store';
+import { createStorageAtoms } from '../../../adapter/common/atom-graph-registry';
+import { prepareJotaiGraphStore } from '../../../adapter/common/jotai-graph-store';
 import {
   createAtomCache,
   getOrCreateCachedAtom
@@ -65,9 +65,9 @@ describe('the atom cache (internal)', () => {
 
     // Only the path of the atom that is held is left.
     expect([...cache.root.children.keys()]).toEqual(['posts']);
-    expect([...(cache.root.children.get('posts')?.children.keys() ?? [])]).toEqual(
-      ['p1']
-    );
+    expect([
+      ...(cache.root.children.get('posts')?.children.keys() ?? [])
+    ]).toEqual(['p1']);
     expect(getOrCreateCachedAtom(cache, ['posts', 'p1'], () => atom(9))).toBe(
       held
     );
@@ -77,12 +77,20 @@ describe('the atom cache (internal)', () => {
 describe('the memory of a removed entity (internal)', () => {
   test('its record is given up once nobody holds it', async () => {
     const store = createStore();
-    const registry = createAdapterRegistry();
-    const graphStore = createJotaiGraphStore(store, registry);
-    const selectors = createGraphSelectors(registry);
+    const storageAtoms = createStorageAtoms();
+    const bindGraphStore = prepareJotaiGraphStore(storageAtoms);
+    const graphStore = bindGraphStore(store);
+    const readAtoms = createGraphSelectors(storageAtoms);
 
-    // Written and read in a function of its own, so that no variable of the
-    // test keeps the record alive.
+    /**
+     * Writes and reads the post without keeping its fields alive in the test.
+     *
+     * 1. Read the post through the entity, fields and relation path selectors.
+     * 2. Keep only a weak reference so the test can observe collection after
+     *    the post is removed.
+     *
+     * @returns A weak reference to the fields of the first post.
+     */
     const writeAndRead = (): WeakRef<object> => {
       const fields = { id: 'p1', title: 'Post 1' };
       graphStore.writeEntities('posts', [
@@ -91,9 +99,9 @@ describe('the memory of a removed entity (internal)', () => {
       ]);
 
       // A reader looked at the entity once, through every selector.
-      store.get(selectors.entityAtom('posts', 'p1'));
-      store.get(selectors.entityFieldsAtom('posts', 'p1'));
-      store.get(selectors.relationPathListAtom('posts', 'p1'));
+      store.get(readAtoms.entityAtom('posts', 'p1'));
+      store.get(readAtoms.entityFieldsAtom('posts', 'p1'));
+      store.get(readAtoms.relationPathListAtom('posts', 'p1'));
 
       return new WeakRef(fields);
     };

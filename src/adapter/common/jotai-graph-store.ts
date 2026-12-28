@@ -2,7 +2,8 @@ import { atom, type Getter, type Setter } from 'jotai/vanilla';
 import {
   findEntityAtoms,
   removeEntity,
-  type AdapterRegistry,
+  type StorageAtoms,
+  type AtomAccess,
   type BucketAtom,
   type BucketEntities,
   type EntityAtoms,
@@ -17,7 +18,7 @@ import type {
   GraphStore,
   IngestWrite
 } from './store-port';
-import type { AdapterStore, EntityRecord } from './types';
+import type { EntityRecord } from './types';
 
 /** The entities of a bucket that holds none. Shared and never written to. */
 const NO_ENTITIES: BucketEntities = new Map<string, EntityAtoms>();
@@ -154,80 +155,92 @@ const writeEntityLists = (
 };
 
 /**
- * Creates the store port on top of a Jotai store.
+ * Prepares the Jotai storage operations for one graph.
  *
- * 1. This is where a value becomes an atom: one atom for the fields of an
- *    entity and one per list.
- * 2. The atoms are kept inside the store and nowhere else: a root atom holds
- *    a map of bucket atoms, and each bucket atom holds a map from id to the
- *    atoms of that entity (see `AdapterRegistry`).
- * 3. Nothing in here decides what is written. It stores what the graph rules
- *    hand over.
- * 4. A stored value is replaced only when a different reference is given, so
- *    an unchanged value notifies nobody.
- * 5. One call of `writeEntities` is one write: readers are notified once,
- *    when all of it is stored. An ingest groups all its bucket writes and
- *    the result in one action.
- *
- * @param store - The Jotai store that holds the values.
- * @param registry - The two root atoms of the adapter.
- * @returns The store port the graph rules write through.
+ * 1. An atom defines how to read or write a value. The value itself
+ *    belongs to the Jotai store in which the atom is used.
+ * 2. Prepare the private action atoms once. Every binding reuses
+ *    these definitions together with the same root atoms.
+ * 3. Each store maintains its own bucket map, entity data and
+ *    subscriptions. Writing to one store leaves the others untouched.
+ * 4. Operations can also be bound to the `get` and `set` of a
+ *    synchronous Jotai action for the duration of that action.
  *
  * @example
- * const graphStore = createJotaiGraphStore(createStore(), createAdapterRegistry());
+ * // Prepare the atom definitions once.
+ * const storageAtoms = createStorageAtoms();
+ * const bindGraphStore = prepareJotaiGraphStore(storageAtoms);
  *
- * graphStore.writeEntities('posts', [
+ * // Bind the same prepared operations to two independent stores.
+ * const storeA = createStore();
+ * const storeB = createStore();
+ *
+ * const graphA = bindGraphStore(storeA);
+ * const graphB = bindGraphStore(storeB);
+ *
+ * graphA.writeEntities('posts', [
  *   {
  *     id: 'p1',
- *     fields: { id: 'p1', title: 'Post 1' },
- *     lists: new Map([['comments', ['c1']]])
+ *     fields: { id: 'p1', title: 'Hello' },
+ *     lists: new Map()
  *   }
  * ]);
- * graphStore.readEntity('posts', 'p1');
- * // => { id: 'p1', title: 'Post 1' }
- * graphStore.readEntityLists('posts', 'p1');
- * // => Map { 'comments' => ['c1'] }
+ *
+ * // The exact same atom definition has a different value in each store.
+ * const { bucketsAtom } = storageAtoms;
+ *
+ * storeA.get(bucketsAtom).has('posts'); // true
+ * storeB.get(bucketsAtom).has('posts'); // false
+ *
+ * graphA.readEntity('posts', 'p1'); // { id: 'p1', title: 'Hello' }
+ * graphB.readEntity('posts', 'p1'); // undefined
+ *
+ * @param storageAtoms - The root atoms shared by all bindings of the graph.
+ * @returns A function that binds the prepared operations to a store or action.
  */
-export const createJotaiGraphStore = (
-  store: AdapterStore,
-  registry: AdapterRegistry
-): GraphStore => {
+export const prepareJotaiGraphStore = (
+  storageAtoms: StorageAtoms
+) => {
   /**
    * Reads the fields of one entity from their atom.
    *
+   * @param get - The getter of the bound store or action.
    * @param bucketKey - The bucket the entity belongs to.
    * @param id - The id of the entity.
    * @returns The stored fields, or `undefined` when the entity is not stored.
    */
-  const readEntity = (
+  const readEntityFields = (
+    get: Getter,
     bucketKey: string,
     id: string
   ): EntityRecord | undefined => {
-    const entityAtoms = findEntityAtoms(store.get, registry, bucketKey, id);
+    const entityAtoms = findEntityAtoms(get, storageAtoms, bucketKey, id);
 
-    return entityAtoms ? store.get(entityAtoms.fieldsAtom) : undefined;
+    return entityAtoms ? get(entityAtoms.fieldsAtom) : undefined;
   };
 
   /**
    * Reads the lists of one entity from their atoms.
    *
+   * @param get - The getter of the bound store or action.
    * @param bucketKey - The bucket the entity belongs to.
    * @param id - The id of the entity.
    * @returns The stored arrays by list name, or `undefined` when the entity
    *   is not stored.
    */
   const readEntityLists = (
+    get: Getter,
     bucketKey: string,
     id: string
   ): EntityLists | undefined => {
-    const entityAtoms = findEntityAtoms(store.get, registry, bucketKey, id);
+    const entityAtoms = findEntityAtoms(get, storageAtoms, bucketKey, id);
     if (!entityAtoms) {
       return undefined;
     }
 
     const lists = new Map<string, string[]>();
-    for (const [name, listAtom] of store.get(entityAtoms.listsAtom)) {
-      lists.set(name, store.get(listAtom));
+    for (const [name, listAtom] of get(entityAtoms.listsAtom)) {
+      lists.set(name, get(listAtom));
     }
 
     return lists;
@@ -236,20 +249,18 @@ export const createJotaiGraphStore = (
   /**
    * Stores the prepared entities of one bucket in a single write.
    *
-   * A standalone call passes `store.set` to start the write. Subscribers
-   * see the updated fields, lists and bucket order together.
-   *
-   * During ingestion, the caller passes the outer action's `set` so that
-   * all changed buckets and the result share the same write.
-   *
-   * 1. An entity that exists keeps its atoms: its fields atom is set, which
+   * 1. A standalone call passes `store.set` to start the write. Subscribers
+   *    see the updated fields, lists and bucket order together.
+   * 2. During ingestion, the caller passes the outer action's `set`
+   *    so that all changed buckets and the result share the same write.
+   * 3. An entity that exists keeps its atoms: its fields atom is set, which
    *    does nothing for the reference it holds, and its list atoms are
    *    brought in line (`writeEntityLists`). The bucket's map is not touched.
-   * 2. An entity that is new gets new atoms (`createEntityAtoms`) and is put
+   * 4. An entity that is new gets new atoms (`createEntityAtoms`) and is put
    *    at the end of a copy of the bucket's map. The map is copied once,
    *    however many entities are new, and put into the bucket's atom at the
    *    end.
-   * 3. A bucket that held no entity gets a new atom, which is added to the
+   * 5. A bucket that held no entity gets a new atom, which is added to the
    *    map of buckets.
    *
    * @example
@@ -265,11 +276,15 @@ export const createJotaiGraphStore = (
    * // The fields atom of p1 now holds { id: 'p1', title: 'New' }.
    * // The bucket gets one new map. A subscriber to the order of posts
    * // sees ['p1', 'p2', 'p3'] once.
+   *
+   * @param set - The setter of the store or the current action.
+   * @param write - The bucket key and prepared entity changes.
+   * @returns Nothing.
    */
   const applyBucketWrite = createBatchedWrite((get, set, write: BucketWrite) => {
     const { bucketKey, entities } = write;
 
-    const buckets = get(registry.bucketsAtom);
+    const buckets = get(storageAtoms.bucketsAtom);
     const bucketAtom = buckets.get(bucketKey);
     const currentEntities = bucketAtom ? get(bucketAtom) : NO_ENTITIES;
 
@@ -305,19 +320,42 @@ export const createJotaiGraphStore = (
 
     const nextBuckets = new Map<string, BucketAtom>(buckets);
     nextBuckets.set(bucketKey, newBucketAtom);
-    set(registry.bucketsAtom, nextBuckets);
+    set(storageAtoms.bucketsAtom, nextBuckets);
   });
 
   /**
-   * The one write that removes an entity, so that readers see the entity and,
-   * where it was the last one, its bucket go in one change.
+   * Removes an entity and its bucket together when the last id is removed.
+   *
+   * 1. Remove the id and its entity atoms from the bucket.
+   * 2. If that was the last id, remove the bucket in the same write.
+   *
+   * @example
+   * applyEntityRemoval(store.set, 'posts', 'p1');
+   *
+   * @param set - The setter of the store or the current action.
+   * @param bucketKey - The bucket that owns the entity.
+   * @param id - The id to remove.
+   * @returns `true` if removed, otherwise `false`.
    */
   const applyEntityRemoval = createBatchedWrite(
     (get, set, bucketKey: string, id: string): boolean => {
-      return removeEntity({ get, set }, registry, bucketKey, id);
+      return removeEntity({ get, set }, storageAtoms, bucketKey, id);
     }
   );
 
+  /**
+   * Batches all bucket changes and the result of one ingest
+   * into a single Jotai action.
+   *
+   * 1. Reuse the same setter across buckets so subscribers receive
+   *    one notification after all changes have been applied.
+   * 2. Check for the presence of `result` because `undefined` is a
+   *    valid replacement value.
+   *
+   * @param set - The setter of the store or the current action.
+   * @param ingestWrite - The prepared changes for this ingest.
+   * @returns Nothing.
+   */
   const applyIngest = createBatchedWrite(
     (_get, set, ingestWrite: IngestWrite) => {
       for (const bucketWrite of ingestWrite.buckets) {
@@ -325,18 +363,42 @@ export const createJotaiGraphStore = (
       }
 
       if (Object.hasOwn(ingestWrite, 'result')) {
-        set(registry.rootResultAtom, ingestWrite.result);
+        set(storageAtoms.rootResultAtom, ingestWrite.result);
       }
     }
   );
 
-  return {
-    readEntity,
-    writeEntities: (bucketKey, entities) =>
-      applyBucketWrite(store.set, { bucketKey, entities }),
-    removeEntity: (bucketKey, id) => applyEntityRemoval(store.set, bucketKey, id),
-    readEntityLists,
-    readResult: () => store.get(registry.rootResultAtom),
-    writeIngest: ingestWrite => applyIngest(store.set, ingestWrite)
-  };
+  /**
+   * Binds the prepared storage operations to a Jotai store or action.
+   *
+   * 1. With a store, each write runs independently and can notify
+   *    subscribers separately.
+   * 2. Inside a synchronous action, all operations use the action's
+   *    `get` and `set`. Subscribers see the final state when the
+   *    action completes.
+   *
+   * @param atomAccess - The store or the current action's getter and setter.
+   * @returns The bound graph store.
+   */
+  function bindGraphStore(atomAccess: AtomAccess): GraphStore {
+    return {
+      readEntity: (bucketKey, id) =>
+        readEntityFields(atomAccess.get, bucketKey, id),
+
+      writeEntities: (bucketKey, entities) =>
+        applyBucketWrite(atomAccess.set, { bucketKey, entities }),
+
+      removeEntity: (bucketKey, id) =>
+        applyEntityRemoval(atomAccess.set, bucketKey, id),
+
+      readEntityLists: (bucketKey, id) =>
+        readEntityLists(atomAccess.get, bucketKey, id),
+
+      readResult: () => atomAccess.get(storageAtoms.rootResultAtom),
+
+      writeIngest: ingestWrite => applyIngest(atomAccess.set, ingestWrite)
+    };
+  }
+
+  return bindGraphStore;
 };

@@ -5,9 +5,9 @@
  * into a cohesive GraphAdapterHandle ready for use.
  */
 
-import { createAdapterRegistry } from '../../common/atom-graph-registry';
+import { createStorageAtoms } from '../../common/atom-graph-registry';
 import { getValueAtPath } from '../../common/entity-store';
-import { createJotaiGraphStore } from '../../common/jotai-graph-store';
+import { prepareJotaiGraphStore } from '../../common/jotai-graph-store';
 import type { RelationResolver } from '../../common/schema-relations';
 import type { GraphAdapterHandle, GraphBucketMap, GraphSelectors } from '../types';
 import {
@@ -34,7 +34,7 @@ import type {
 /**
  * THE BOUNDARY between the runtime and the caller's types.
  *
- * Everything this function builds is string-keyed: the registry holds plain
+ * Everything this function builds is string-keyed: the graph holds plain
  * entity records under plain bucket names, and `result` is whatever the last
  * payload carried. `TBuckets` and `TResult` are the caller's description of
  * that content. They exist only at compile time, so no check at runtime could
@@ -66,9 +66,10 @@ function buildGraphRuntime({
 }: BuildGraphRuntimeInput): BuildGraphRuntimeOutput {
   // The Jotai side: where values are kept. The write rules reach it only as
   // a store port; the schema stays with the rules.
-  const registry = createAdapterRegistry();
-  const graphStore = createJotaiGraphStore(store, registry);
-  const selectors = buildSelectors(registry, relationResolver);
+  const storageAtoms = createStorageAtoms();
+  const bindGraphStore = prepareJotaiGraphStore(storageAtoms);
+  const graphStore = bindGraphStore(store);
+  const selectors = buildSelectors(storageAtoms, relationResolver);
   const writePrimitives = buildWritePrimitives(graphStore);
 
   const ingestPayload = buildIngest({
@@ -79,7 +80,7 @@ function buildGraphRuntime({
   const runtime = {
     store,
     entityTypeKeysAtom: selectors.bucketKeysAtom,
-    resultAtom: registry.rootResultAtom,
+    resultAtom: storageAtoms.rootResultAtom,
     selectors
   };
 

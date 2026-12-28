@@ -1,6 +1,6 @@
 import { atom, type Atom } from 'jotai/vanilla';
 import type {
-  AdapterRegistry,
+  StorageAtoms,
   BucketAtom,
   EntityAtoms
 } from '../common/atom-graph-registry';
@@ -27,12 +27,12 @@ const NO_IDS: string[] = [];
 Object.freeze(NO_IDS);
 
 /**
- * Builds the selector atoms on top of the registry.
+ * Builds the selector atoms from the two root storage atoms.
  *
- * 1. The same slice always gives the same atom, and two different slices
- *    never share one. React ties a component's subscription to the atom
- *    object, so this is what lets a component ask for its atom on every
- *    render.
+ * 1. While a reader holds an atom, the same slice gives the same atom.
+ *    Two different slices never share one. React ties a component's
+ *    subscription to the atom object, so the component can ask for its
+ *    atom on every render.
  * 2. Every atom follows its slice from the first read on, also when the
  *    slice does not exist yet.
  * 3. All atoms are derived: a reader can follow them but not write to them.
@@ -44,17 +44,17 @@ Object.freeze(NO_IDS);
  *    The caller's bucket map is applied to the whole runtime in one place
  *    (`buildGraphRuntime`), not asserted atom by atom in here.
  *
- * @param registry - The two root atoms of the adapter.
- * @returns The selectors of one adapter.
- *
  * @example
- * const selectors = createGraphSelectors(registry);
+ * const selectors = createGraphSelectors(storageAtoms);
  *
  * selectors.entityAtom('posts', 'p1') === selectors.entityAtom('posts', 'p1');
  * // => true
+ *
+ * @param storageAtoms - The two root atoms of the adapter.
+ * @returns The selectors of one adapter.
  */
 export const createGraphSelectors = (
-  registry: AdapterRegistry
+  storageAtoms: StorageAtoms
 ): GraphAtomSelectors => {
   const bucketRefCache = createAtomCache<BucketAtom | undefined>();
   const entityRefCache = createAtomCache<EntityAtoms | undefined>();
@@ -84,7 +84,7 @@ export const createGraphSelectors = (
    */
   const bucketRefAtom = (entityType: string): Atom<BucketAtom | undefined> => {
     return getOrCreateCachedAtom(bucketRefCache, [entityType], () =>
-      atom(get => get(registry.bucketsAtom).get(entityType))
+      atom(get => get(storageAtoms.bucketsAtom).get(entityType))
     );
   };
 
@@ -364,8 +364,10 @@ export const createGraphSelectors = (
   };
 
   // Derived, so that a reader can follow them but cannot write to them.
-  const resultAtom = atom(get => get(registry.rootResultAtom));
-  const bucketKeysAtom = atom(get => [...get(registry.bucketsAtom).keys()]);
+  const resultAtom = atom(get => get(storageAtoms.rootResultAtom));
+  const bucketKeysAtom = atom(get => [
+    ...get(storageAtoms.bucketsAtom).keys()
+  ]);
 
   return {
     resultAtom,
