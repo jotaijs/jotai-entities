@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 import { createStore } from 'jotai/vanilla';
 import {
   InputErrorCode,
@@ -248,10 +248,12 @@ describe('a bucket the schema does not describe', () => {
     expect(adapter.query.bucket('drafts').idList()).toEqual([]);
   });
 
-  test('[ingestPayload] rejects it and stores nothing of the payload', () => {
+  test('[ingestPayload] rejects it before any store access', () => {
     const { adapter, snapshot } = createSeededAdapter();
     const before = snapshot();
     const reported = watchErrors();
+    const read = vi.spyOn(adapter.store, 'get');
+    const write = vi.spyOn(adapter.store, 'set');
 
     expect(
       adapter.ingestPayload({
@@ -266,6 +268,8 @@ describe('a bucket the schema does not describe', () => {
     expect(reported).toEqual([
       { operation: OperationName.INGEST_PAYLOAD, ...unknownBucket }
     ]);
+    expect(read).not.toHaveBeenCalled();
+    expect(write).not.toHaveBeenCalled();
 
     expect(snapshot()).toEqual(before);
     expect(adapter.query.bucket('drafts').idList()).toEqual([]);

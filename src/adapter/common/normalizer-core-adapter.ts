@@ -5,7 +5,7 @@ import {
   removeValueAtPath,
   splitEntityRecord
 } from './entity-store';
-import { assertIngestPayload } from './input-rules';
+import { assertIngestBucket } from './input-rules';
 import { applyNormalizedRelationOps } from './relation-store';
 import {
   declaredListRelationPaths,
@@ -275,51 +275,39 @@ const prepareEntityWrite = (
 };
 
 /**
- * Stores a normalized payload: every entity of every bucket, then the result.
+ * Merges the entities of a normalized payload into the graph.
  *
- * 1. The payload is checked against the input rules first
- *    (`assertIngestPayload`). A payload that breaks one throws and stores
- *    nothing.
- * 2. An entity is merged into the stored one, and the payload wins: a field
- *    it holds replaces the stored value, a list of ids included, and a field
- *    it leaves out is kept. This is the merge `crud` applies, and the one
- *    `normalize` applies to copies inside one input.
- * 3. The merged entity is stored as its slices: its fields, and one list of
- *    ids per list relation the schema declares (`prepareEntityWrite`). A
- *    slice equal to the stored one, compared by content, keeps its
- *    reference, so nobody reading it is notified. An entity whose merge
- *    changes nothing is not written at all.
- * 4. Changes are collected per bucket. The store applies all changed buckets
- *    and the result in one write so readers see them together.
- * 5. An entity that is not stored yet is created, and joins the end of its
- *    bucket's order.
- * 6. A bucket, or an entity, that is not a plain object is skipped.
- * 7. The payload's `result` is stored last, also when it is `undefined`. A
- *    result equal to the stored one, compared in depth, is not written, so
- *    nobody reading the result is notified. When `entities` is not an
- *    object, nothing is stored, the result included.
- *
- * @param context - The store port and the schema's relations.
- * @param payload - The normalized payload: `entities` by bucket key and id,
- *   and the `result`.
- * @throws {EntitiesError} When the payload breaks an input rule.
+ * 1. Validate every bucket before the first store read.
+ * 2. Collect changes by bucket. Keep omitted fields, replace supplied
+ *    lists and append new entities in payload order.
+ * 3. After processing all buckets, publish their changes and the result
+ *    in one write. Subscribers see the complete collection at once.
+ * 4. Skip the write when both the entities and the result are unchanged.
  *
  * @example
- * // stored: posts/p1 = { id: 'p1', title: 'Post 1', comments: ['c1'] }
+ * // The posts bucket is empty.
  * ingestNormalizedPayload(context, {
  *   entities: {
  *     posts: {
- *       p1: { id: 'p1', title: 'Post 1', comments: ['c1'] },
- *       p2: { id: 'p2', title: 'Post 2', comments: [] }
+ *       p1: { id: 'p1' },
+ *       p2: { id: 'p2' },
+ *       p3: { id: 'p3' }
  *     }
  *   },
- *   result: ['p1', 'p2']
+ *   result: ['p1', 'p2', 'p3']
  * });
- * // posts/p1: equal to the stored entity, not written, nobody is notified
- * // posts/p2: created with fields { id: 'p2', title: 'Post 2' } and the
- * //           empty list 'comments'; the order of 'posts' is ['p1', 'p2']
- * // result:   ['p1', 'p2']
- * // The same call a second time writes nothing.
+ *
+ * // What a subscriber to the post order would observe
+ * //
+ * // Without batching (hypothetical, for comparison only)
+ * //   Notification 1 → ['p1']
+ * //   Notification 2 → ['p1', 'p2']
+ * //   Notification 3 → ['p1', 'p2', 'p3']
+ * //
+ * // With batching (actual ingest behavior)
+ * //   Notification 1 → ['p1', 'p2', 'p3']
+ * //
+ * // Repeating the same payload produces no notifications.
  *
  * @example
  * // stored: posts/p1 = { id: 'p1', title: 'Post 1', comments: ['c1', 'c2'] }
@@ -327,10 +315,15 @@ const prepareEntityWrite = (
  *   entities: { posts: { p1: { id: 'p1', comments: ['c3'] } } },
  *   result: undefined
  * });
+ *
  * // posts/p1 = { id: 'p1', title: 'Post 1', comments: ['c3'] }
- * // The title is kept; the list is replaced, not joined. Only the list
- * // 'comments' was written: the fields kept their reference.
- * // result:   undefined
+ * // The title is kept. The supplied list replaces the previous list.
+ * // Only the list changes. The fields retain their reference.
+ *
+ * @param context - The graph store and schema's relation resolver.
+ * @param payload - The normalized payload to merge into the graph.
+ * @returns Nothing.
+ * @throws {EntitiesError} When the payload breaks an input rule.
  */
 export const ingestNormalizedPayload = (
   context: GraphWriteContext,
@@ -342,20 +335,21 @@ export const ingestNormalizedPayload = (
     return;
   }
 
+  // Check every bucket before the first store read. Keep the exact list
+  // paths used by validation for the merge, local to this payload.
+  const validatedBuckets = Object.entries(buckets).map(
+    ([bucketKey, bucket]) => {
+      const plan = relationResolver(bucketKey);
+      assertIngestBucket(plan, bucketKey, bucket);
+      return { bucketKey, bucket, listPaths: plan.listPaths };
+    }
+  );
+
   const bucketWrites: BucketWrite[] = [];
-
-  // Checked as a whole before the first write: a payload that breaks an input
-  // rule stores nothing.
-  assertIngestPayload(relationResolver, buckets);
-
-  for (const bucketKey of stringKeysOf(buckets)) {
-    const bucket = buckets[bucketKey];
+  for (const { bucketKey, bucket, listPaths } of validatedBuckets) {
     if (!isRecord(bucket)) {
       continue;
     }
-
-    // Read once per bucket: the same declaration applies to all its entities.
-    const declaredPaths = declaredListRelationPaths(relationResolver, bucketKey);
 
     // Collected and stored in one call: the bucket changes once, however
     // many of its entities are new.
@@ -371,7 +365,7 @@ export const ingestNormalizedPayload = (
       const start = startingSlices(stored, id);
       const existingEntity = overlayRelations(start.fields, [...start.lists]);
       const mergedEntity = mergeEntityRecord(existingEntity, candidate);
-      const write = prepareEntityWrite(id, stored, mergedEntity, declaredPaths);
+      const write = prepareEntityWrite(id, stored, mergedEntity, listPaths);
 
       if (write) {
         writes.push(write);

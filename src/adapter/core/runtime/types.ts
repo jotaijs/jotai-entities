@@ -80,7 +80,7 @@ export type IsListRelationPathFn = (bucketKey: string, relationPath: string) => 
  * Checks the bucket key and id an entry point was called with, and throws an
  * `EntitiesError` when they cannot name an entity.
  *
- * 1. The bucket is checked first, by `assertKnownBucket`: the bound schema
+ * 1. The bucket is checked first, by `assertDeclaredBucket`: the bound schema
  *    has to describe it.
  * 2. The id is checked by `assertEntityId`: a string with content.
  * 3. It is called first, before the entry point reads or writes anything.
