@@ -110,28 +110,28 @@ export const assertEntityKeyMatchesId = (
 };
 
 /**
- * Checks that a record handed to a write carries no other id than the id of
- * the call.
+ * Checks that a CRUD record keeps the id of the call.
+ * The caller has already checked the entity reference.
  *
- * 1. A record without an `id` is accepted. The id of the call names the
- *    entity; the caller does not have to repeat it inside the record.
- * 2. A record whose `id` differs from the id of the call is rejected. The id
- *    of an entity cannot be changed by writing to it.
- *
- * @param bucketKey - The bucket of the entity the call names.
- * @param id - The id of the call.
- * @param record - The record handed to the write.
- * @returns Nothing.
- * @throws {EntitiesError} When the record carries another id.
+ * 1. Accept an omitted or explicitly `undefined` id. The call supplies it.
+ * 2. If the record supplies an id, require it to equal the id of the call.
  *
  * @example
  * assertRecordId('posts', 'p1', { title: 'Hello' });
- * // passes
+ * assertRecordId('posts', 'p1', { id: undefined });
  * assertRecordId('posts', 'p1', { id: 'p1', title: 'Hello' });
- * // passes
+ * // All three calls pass.
+ *
+ * @example
  * assertRecordId('posts', 'p1', { id: 'p2', title: 'Hello' });
  * // EntitiesError: Bucket "posts", id "p1": the id of the record must equal
  * // the id of the call, got "p2".
+ *
+ * @param bucketKey - The bucket named by the call.
+ * @param id - The validated id of the call.
+ * @param record - The entity or partial record supplied to the write.
+ * @returns Nothing.
+ * @throws {EntitiesError} If the record supplies a different id.
  */
 export const assertRecordId = (
   bucketKey: string,
@@ -220,6 +220,29 @@ export function assertEntityReference(
 ): asserts plan is BucketPlan {
   assertDeclaredBucket(plan, bucketKey);
   assertEntityId(bucketKey, id);
+}
+
+/**
+ * Validates the record supplied to `create`, `update` or `upsert`.
+ *
+ * 1. The operation already supplies the entity id. If the record
+ *    also supplies an id, both must match.
+ * 2. Validate list relations using the same bucket plan that
+ *    determines how the record will be merged.
+ *
+ * @param plan - The bucket plan checked by `assertEntityReference`.
+ * @param input - The validated bucket key and id of the call.
+ * @param record - `entity` for create or `partial` for update and upsert.
+ * @returns Nothing.
+ * @throws {EntitiesError} If the record id differs or a declared list is invalid.
+ */
+export function assertEntityRecord(
+  plan: BucketPlan,
+  { bucketKey, id }: EntityReference,
+  record: EntityRecord
+): void {
+  assertRecordId(bucketKey, id, record);
+  assertDeclaredLists(bucketKey, record, plan.listPaths);
 }
 
 /**

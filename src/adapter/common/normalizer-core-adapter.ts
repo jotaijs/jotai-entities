@@ -7,10 +7,7 @@ import {
 } from './entity-store';
 import { assertIngestBucket } from './input-rules';
 import { applyNormalizedRelationOps } from './relation-store';
-import {
-  declaredListRelationPaths,
-  type RelationResolver
-} from './schema-relations';
+import type { RelationResolver } from './schema-relations';
 import type {
   BucketWrite,
   EntityLists,
@@ -124,14 +121,14 @@ const resolveRelationIdsAfterPatch = (
 };
 
 /**
- * What the write rules work with.
+ * The dependencies of `ingestNormalizedPayload`.
  *
- * 1. `store`: where the data is kept, reached through the store port only.
- * 2. `relationResolver`: what the bound schema declares as relations.
+ * 1. `relationResolver` supplies the bucket plans for validation and merging.
+ * 2. `store` provides the current values and applies the changes in one write.
  *
  * @example
  * const context: GraphWriteContext = {
- *   store: createJotaiGraphStore(jotaiStore, registry),
+ *   store: graphStore,
  *   relationResolver: createRelationResolver([postSchema])
  * };
  */
@@ -392,72 +389,58 @@ export const ingestNormalizedPayload = (
 };
 
 /**
- * Merges a partial record into one entity and stores the outcome.
+ * Merges a partial record into an existing entity or creates a new one.
  *
- * 1. The merged entity is stored as its slices: its fields, and one list of
- *    ids per list relation (`prepareEntityWrite`). A slice equal to the
- *    stored one, compared by content, keeps its reference. So a partial
- *    whose values are already stored, a list with the same ids included,
- *    writes nothing and notifies nobody.
- * 2. The record of the patch is not checked here. The entry points check
- *    its declared lists before they call this (`AssertEntityRecordFn`), so a
- *    record that breaks the rule never reaches the store.
- * 3. An entity that is not stored yet starts as `{ id }`: the partial is
- *    merged into that record, and the entity is created with it, also when
- *    the partial adds nothing to `{ id }`.
- * 4. The merge itself is `mergeEntityRecord`. It works on the whole record:
- *    the stored fields joined with the stored lists.
- * 5. The bucket key and the id of the patch are not checked here. The entry
- *    points check them before they call this (`AssertEntityRefFn`).
- *
- * @param context - The store port and the schema's relations.
- * @param patch - The bucket key and id of the entity, and the partial record
- *   to merge in.
+ * 1. Preserve omitted fields and replace supplied relation lists.
+ * 2. Reuse unchanged fields and lists so their subscribers receive
+ *    no notifications.
+ * 3. Skip the write when an existing entity remains unchanged.
+ * 4. Create a missing entity even when the patch supplies only its id.
  *
  * @example
- * // stored: posts/p1 = { id: 'p1', title: 'Post 1', comments: ['c1'] }
- * applyEntityMergePatch(context, {
- *   bucketKey: 'posts',
- *   id: 'p1',
- *   partial: { title: 'Post 1' }
- * });
- * // Nothing is written.
+ * // Change only the title.
+ * // Before → { id: 'p1', title: 'Hello', comments: ['c1'] }
  *
- * applyEntityMergePatch(context, {
- *   bucketKey: 'posts',
- *   id: 'p1',
- *   partial: { title: 'Post 1', comments: ['c1'] }
- * });
- * // Nothing is written either: the list is a new array, but its ids are
- * // the stored ones.
- *
- * applyEntityMergePatch(context, {
+ * applyEntityMergePatch(store, {
  *   bucketKey: 'posts',
  *   id: 'p1',
  *   partial: { title: 'New' }
- * });
- * // posts/p1 = { id: 'p1', title: 'New', comments: ['c1'] }
- * // The fields are replaced; the list 'comments' keeps its array.
+ * }, ['comments']);
+ *
+ * // After  → { id: 'p1', title: 'New', comments: ['c1'] }
+ * //
+ * // Whole post    → notified
+ * // Post fields   → notified
+ * // Comments list → unchanged
+ * // Post order    → unchanged
  *
  * @example
- * // posts/p9 is not stored.
- * applyEntityMergePatch(context, {
+ * // Change only the comments.
+ * // Before → { id: 'p1', title: 'Hello', comments: ['c1'] }
+ *
+ * applyEntityMergePatch(store, {
  *   bucketKey: 'posts',
- *   id: 'p9',
- *   partial: { id: 'p9' }
- * });
- * // posts/p9 = { id: 'p9' } exists now
+ *   id: 'p1',
+ *   partial: { comments: ['c1', 'c2'] }
+ * }, ['comments']);
+ *
+ * // After  → { id: 'p1', title: 'Hello', comments: ['c1', 'c2'] }
+ * //
+ * // Whole post    → notified
+ * // Post fields   → unchanged
+ * // Comments list → notified
+ * // Post order    → unchanged
+ *
+ * @param store - The graph store.
+ * @param patch - The entity reference and partial record to merge.
+ * @param listPaths - The declared list relation paths of the bucket.
+ * @returns Nothing.
  */
 export const applyEntityMergePatch = (
-  context: GraphWriteContext,
-  patch: EntityMergePatch
+  store: GraphStore,
+  patch: EntityMergePatch,
+  listPaths: readonly string[]
 ): void => {
-  const { store, relationResolver } = context;
-  const declaredPaths = declaredListRelationPaths(
-    relationResolver,
-    patch.bucketKey
-  );
-
   const stored = readStoredEntity(store, patch.bucketKey, patch.id);
   const start = startingSlices(stored, patch.id);
   const existingEntity = overlayRelations(start.fields, [...start.lists]);
@@ -467,7 +450,7 @@ export const applyEntityMergePatch = (
     patch.id,
     stored,
     mergedEntity,
-    declaredPaths
+    listPaths
   );
 
   if (write) {
@@ -476,62 +459,63 @@ export const applyEntityMergePatch = (
 };
 
 /**
- * Changes one relation list of an entity and stores the outcome.
+ * Updates the membership and order of a single relation list.
  *
- * 1. The ids of a list are stored once, in the list kept next to the
- *    entity. Only that list is written: the entity's fields keep their
- *    reference, so a reader of the fields is not notified.
- * 2. A patch that changes no id writes nothing and notifies nobody.
- * 3. A list that is not kept yet starts from the ids the fields hold at that
- *    path, if they hold a list there, and is kept on its own from then on.
- *    Starting to keep a list is a write, also when the list stays empty.
- * 4. Duplicate ids in the patch are removed before it is applied.
- * 5. An entity that is not stored yet is created with `{ id }` as its
- *    fields.
- *
- * @param context - The store port and the schema's relations.
- * @param patch - The bucket key and id of the entity, the path of the list,
- *   and what to do with it: a `kind` with `ids`, or `add` and `remove`.
+ * 1. Remove duplicate ids from the supplied operation.
+ * 2. Update only the affected list when it is stored separately.
+ *    Other lists and fields retain their references.
+ * 3. Skip the write when a separately stored list already contains
+ *    the resulting ids in the same order.
+ * 4. Move an inline list into separate storage on its first write.
+ *    This can change the fields even when the ids remain equal.
+ * 5. Create a missing owner with `{ id }` as its fields. Public
+ *    relation operations require the owner to exist beforehand.
  *
  * @example
- * // What each kind of patch makes of the kept list ['c1', 'c2']:
- * // { kind: 'append',  ids: ['c2', 'c3'] }   => ['c1', 'c2', 'c3']
- * // { kind: 'prepend', ids: ['c2', 'c0'] }   => ['c2', 'c0', 'c1']
- * // { kind: 'remove',  ids: ['c1'] }         => ['c2']
- * // { kind: 'replace', ids: ['c9'] }         => ['c9']
- * // { add: ['c3'], remove: ['c1'] }          => ['c2', 'c3']
+ * // A post references two comments.
+ * // Each example starts with comments = ['c1', 'c2'].
+ *
+ * // Append a new comment.
+ * // ['c1', 'c2'] + append ['c3']  → ['c1', 'c2', 'c3']
+ *
+ * // Move an existing comment to the beginning.
+ * // ['c1', 'c2'] + prepend ['c2'] → ['c2', 'c1']
+ *
+ * // Remove a comment reference.
+ * // ['c1', 'c2'] + remove ['c1']  → ['c2']
+ *
+ * // Replace all comment references.
+ * // ['c1', 'c2'] + replace ['c9'] → ['c9']
  *
  * @example
- * // stored after an ingest: posts/p1 = { id: 'p1', comments: ['c1'] }
- * const appendKnownId: RelationOpsPatch = {
+ * // Append a second comment to an existing post.
+ * // Before → { id: 'p1', title: 'Hello', comments: ['c1'] }
+ *
+ * applyRelationOps(store, {
  *   kind: 'append',
  *   bucketKey: 'posts',
  *   id: 'p1',
  *   relationPath: 'comments',
- *   ids: ['c1']
- * };
- *
- * applyRelationOps(context, appendKnownId);
- * // The list holds 'c1' already: nothing is written and nobody is
- * // notified.
- *
- * @example
- * // posts/p5 is not stored.
- * applyRelationOps(context, {
- *   kind: 'append',
- *   bucketKey: 'posts',
- *   id: 'p5',
- *   relationPath: 'comments',
- *   ids: ['c1']
+ *   ids: ['c2']
  * });
- * // posts/p5 = { id: 'p5', comments: ['c1'] }
+ *
+ * // After  → { id: 'p1', title: 'Hello', comments: ['c1', 'c2'] }
+ * //
+ * // Whole post    → notified
+ * // Post fields   → unchanged
+ * // Comments list → notified
+ * // Post order    → unchanged
+ * //
+ * // Appending 'c2' again produces no notifications.
+ *
+ * @param store - The graph store.
+ * @param patch - The entity reference, relation path and list operation.
+ * @returns Nothing.
  */
 export const applyRelationOps = (
-  context: GraphWriteContext,
+  store: GraphStore,
   patch: RelationOpsPatch
 ): void => {
-  const { store } = context;
-
   const stored = readStoredEntity(store, patch.bucketKey, patch.id);
   const start = startingSlices(stored, patch.id);
   const storedRelationIds = start.lists.get(patch.relationPath);
@@ -582,22 +566,20 @@ export const applyRelationOps = (
  * 2. Nothing else is deleted. What belonged to the entity is removed by the
  *    caller.
  *
- * @param context - The store port and the schema's relations.
- * @param patch - The bucket key and id of the entity.
- * @returns `true` when an entity was removed, `false` when there was none.
- *
  * @example
  * // stored: posts/p1
- * deleteEntityPatch(context, { bucketKey: 'posts', id: 'p1' });
+ * deleteEntityPatch(store, { bucketKey: 'posts', id: 'p1' });
  * // => true
- * deleteEntityPatch(context, { bucketKey: 'posts', id: 'p1' });
+ * deleteEntityPatch(store, { bucketKey: 'posts', id: 'p1' });
  * // => false, already gone
+ *
+ * @param store - The store for this operation.
+ * @param patch - The bucket key and id of the entity.
+ * @returns `true` when an entity was removed, `false` when there was none.
  */
 export const deleteEntityPatch = (
-  context: GraphWriteContext,
+  store: GraphStore,
   patch: DeleteEntityPatch
 ): boolean => {
-  const { store } = context;
-
   return store.removeEntity(patch.bucketKey, patch.id);
 };

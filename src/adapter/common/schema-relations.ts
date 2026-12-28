@@ -134,17 +134,6 @@ export const createRelationResolver = (
 ): RelationResolver => createPlanResolver(roots.map(prepareSchemasOf));
 
 /**
- * The list-relation paths declared for a bucket.
- *
- * `[]` when the schema declares no list relation for this bucket, or does not
- * know the bucket at all.
- */
-export const declaredListRelationPaths = (
-  resolver: RelationResolver,
-  bucketKey: string
-): readonly string[] => resolver(bucketKey)?.listPaths ?? [];
-
-/**
  * Returns true when the schema declares this path as a list of entities.
  *
  * 1. An unknown bucket has no plan and therefore no declared lists.

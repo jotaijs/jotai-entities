@@ -7,15 +7,8 @@
 
 import { createAdapterRegistry } from '../../common/atom-graph-registry';
 import { getValueAtPath } from '../../common/entity-store';
-import {
-  assertDeclaredLists,
-  assertDeclaredBucket,
-  assertRecordId
-} from '../../common/input-rules';
 import { createJotaiGraphStore } from '../../common/jotai-graph-store';
-import type { GraphWriteContext } from '../../common/normalizer-core-adapter';
-import { declaredListRelationPaths, type RelationResolver } from '../../common/schema-relations';
-import { assertEntityId } from '../../../normalizer/utils';
+import type { RelationResolver } from '../../common/schema-relations';
 import type { GraphAdapterHandle, GraphBucketMap, GraphSelectors } from '../types';
 import {
   dedupeStringArray,
@@ -31,8 +24,6 @@ import {
   buildRelationOps
 } from './api';
 import type {
-  AssertEntityRecordFn,
-  AssertEntityRefFn,
   ReadEntityFn,
   ReadRelationIdsFn,
   BuildGraphRuntimeOutput,
@@ -55,15 +46,6 @@ import type {
  * single place where the adapter's bucket and result types are asserted
  * instead of derived. Nothing below it needs a cast.
  *
- * What it builds, in the order of the body:
- *
- * 1. The Jotai side: a registry, and the store port on top of it.
- * 2. The write context: that port and the schema's relations. It is all the
- *    write rules get.
- * 3. The read side: the selectors, built on the registry.
- * 4. The write primitives and the ingest entry point, built on the write
- *    context.
- *
  * @param input - The Jotai store and the relations the bound schema
  *   declares.
  * @returns The runtime (store, selectors, the atoms for the bucket list and
@@ -85,17 +67,12 @@ function buildGraphRuntime({
   // The Jotai side: where values are kept. The write rules reach it only as
   // a store port; the schema stays with the rules.
   const registry = createAdapterRegistry();
-  const writeContext: GraphWriteContext = {
-    store: createJotaiGraphStore(store, registry),
-    relationResolver
-  };
-
+  const graphStore = createJotaiGraphStore(store, registry);
   const selectors = buildSelectors(registry, relationResolver);
-
-  const writePrimitives = buildWritePrimitives({ writeContext });
+  const writePrimitives = buildWritePrimitives(graphStore);
 
   const ingestPayload = buildIngest({
-    writeContext,
+    writeContext: { store: graphStore, relationResolver },
     resultAtom: selectors.resultAtom
   });
 
@@ -140,42 +117,16 @@ export function buildGraphAdapterWithIngest<
     );
   };
 
-  // The check every CRUD operation runs first.
-  const assertEntityRef: AssertEntityRefFn = (bucketKey, id) => {
-    assertDeclaredBucket(input.relationResolver(bucketKey), bucketKey);
-    assertEntityId(bucketKey, id);
-  };
-
-  // The check every CRUD write runs on its record, right after
-  // `assertEntityRef`.
-  const assertEntityRecord: AssertEntityRecordFn = (bucketKey, id, record) => {
-    assertRecordId(bucketKey, id, record);
-    assertDeclaredLists(
-      bucketKey,
-      record,
-      declaredListRelationPaths(input.relationResolver, bucketKey)
-    );
-  };
-
-  const crud = buildCrud({
-    readEntity,
-    writePrimitives,
-    assertEntityRef,
-    assertEntityRecord
-  });
-
+  const { relationResolver } = input;
+  const operationContext = { readEntity, writePrimitives, relationResolver };
+  const crud = buildCrud(operationContext);
+  const relationOps = buildRelationOps(operationContext);
   const query = buildStoreQuery(
     runtime.store,
     runtime.selectors,
     readEntity,
-    input.relationResolver
+    relationResolver
   );
-
-  const relationOps = buildRelationOps({
-    readEntity,
-    writePrimitives,
-    relationResolver: input.relationResolver
-  });
 
   const graph: GraphAdapterHandle<TBuckets, TResult> = {
     store: runtime.store,

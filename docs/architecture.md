@@ -55,13 +55,19 @@ together.
 | `relation-store.ts` | applying an operation (append, prepend, remove, replace) to a list of ids |
 | `store-port.ts` | the port: the only thing these files know of a store |
 
-None of these files imports Jotai. They receive one object, the write
-context, and work through it:
+The graph rules access stored data through `GraphStore`. Jotai stays in the
+binding.
+
+1. Entity merges, relation writes and deletions take the store directly.
+   The caller checks the schema first and passes the validated list paths
+   to the merge.
+2. Ingest resolves a plan for each bucket in the payload. It receives
+   the same store and the schema's relation resolver in `GraphWriteContext`.
 
 ```ts
 type GraphWriteContext = {
-  store: GraphStore; // the port
-  relationResolver; // the plan of a bucket, from the schema
+  store: GraphStore;
+  relationResolver: RelationResolver;
 };
 ```
 
@@ -90,13 +96,9 @@ an adapter together in this order:
 
 1. `createAdapterRegistry()`: the two atoms the adapter owns.
 2. `createJotaiGraphStore(store, registry)`: the port, for this Jotai store.
-3. The write context from the port and the plan.
-4. The selectors: `createGraphSelectors(registry)` for the stored pieces,
-   and `createLinkedSelectors` on top of them, with the plan.
-5. The functions of the handle (`core/runtime/api`): `crud`, `relationOps`,
-   `query`. Each checks its input and then calls a rule with the
-   write context. The ingest function is made here too; it is not on the
-   handle, the adapter hands it out as `ingestPayload`.
+3. The selectors and the store's query API.
+4. CRUD and relation operations validate inputs against the schema before
+   calling the graph store. Ingest uses the store and the schema together.
 
 A second entry, `createTypedGraphAdapter` (`core/typed-walk-bound.ts`), puts
 the same runtime around the schemas of the builder notation. It is exported
@@ -142,10 +144,10 @@ Everything the rules need from a store (`store-port.ts`):
 type GraphStore = {
   readEntity(bucketKey, id): EntityRecord | undefined; // the fields
   readEntityLists(bucketKey, id): EntityLists | undefined; // path → ids
-  writeEntities(bucketKey, entities: EntityWrite[]): void;
+  writeEntities(bucketKey, entities: readonly EntityWrite[]): void;
   removeEntity(bucketKey, id): boolean;
   readResult(): unknown;
-  writeResult(result): void;
+  writeIngest(write: IngestWrite): void;
 };
 
 type EntityWrite = {
@@ -208,11 +210,11 @@ What follows from this layout:
 `jotai-graph-store.ts` implements the port. Each write function of the port
 is one Jotai write atom:
 
-| Port function | Jotai | What it sets |
+| Port operation | Write function | Changes |
 | --- | --- | --- |
-| `writeEntities` | `store.set(writeEntitiesAtom, …)` | per entity: its `fieldsAtom`, the list atoms whose list changed, its `listsAtom` when a list appears or goes; once per call: the bucket atom, when an entity is new; `bucketsAtom`, when the bucket is new |
-| `removeEntity` | `store.set(removeEntityAtom, …)` | the bucket atom; `bucketsAtom`, when the bucket is now empty |
-| `writeResult` | `store.set(rootResultAtom, …)` | `rootResultAtom` |
+| `writeEntities` | `applyBucketWrite` | Fields, relation lists and bucket membership |
+| `removeEntity` | `applyEntityRemoval` | The entity and its bucket when the bucket becomes empty |
+| `writeIngest` | `applyIngest` | All changed buckets and the result if supplied |
 
 Three things this code does on purpose:
 

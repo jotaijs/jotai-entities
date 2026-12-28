@@ -6,13 +6,8 @@
  */
 
 import type { RelationResolver } from '../../common/schema-relations';
-import type {
-  AdapterStore,
-  BucketKey,
-  DeleteEntityPatch,
-  EntityMergePatch,
-  EntityRecord
-} from '../../common/types';
+import type { CrudWriteAccess } from '../../common/crud-utils';
+import type { AdapterStore, BucketKey } from '../../common/types';
 import type { IngestPayloadFn } from './api/ingest';
 import type {
   GraphAdapterHandle,
@@ -25,22 +20,17 @@ import type {
 
 export type GraphAdapterWritePrimitives<
   TBuckets extends GraphBucketMap = GraphBucketMap
-> = {
-  applyEntityMergePatch: <K extends BucketKey<TBuckets>>(
-    patch: EntityMergePatch<TBuckets, K>
-  ) => void;
+> = CrudWriteAccess<TBuckets> & {
   applyRelationOps: <K extends BucketKey<TBuckets>>(
     patch: GraphRelationOpsPatch<TBuckets, K>
   ) => void;
-  deleteEntity: <K extends BucketKey<TBuckets>>(
-    patch: DeleteEntityPatch<TBuckets, K>
-  ) => boolean;
 };
 
-export type ReadEntityInput<TBuckets extends GraphBucketMap = GraphBucketMap> = {
-  bucketKey: GraphBucketKey<TBuckets>;
-  id: string;
-};
+export type ReadEntityInput<TBuckets extends GraphBucketMap = GraphBucketMap> =
+  {
+    bucketKey: GraphBucketKey<TBuckets>;
+    id: string;
+  };
 
 export type ReadEntityFn<TBuckets extends GraphBucketMap = GraphBucketMap> = <
   K extends GraphBucketKey<TBuckets>
@@ -48,9 +38,9 @@ export type ReadEntityFn<TBuckets extends GraphBucketMap = GraphBucketMap> = <
   input: ReadEntityInput<TBuckets> & { bucketKey: K }
 ) => TBuckets[K] | undefined;
 
-export type ReadRelationIdsFn<TBuckets extends GraphBucketMap = GraphBucketMap> = <
-  K extends GraphBucketKey<TBuckets>
->(
+export type ReadRelationIdsFn<
+  TBuckets extends GraphBucketMap = GraphBucketMap
+> = <K extends GraphBucketKey<TBuckets>>(
   input: GraphRelationIdsInput<TBuckets, K>
 ) => string[];
 
@@ -67,62 +57,6 @@ export type BuildGraphRuntimeOutput<
   writePrimitives: GraphAdapterWritePrimitives<TBuckets>;
   ingestPayload: IngestPayloadFn<TResult>;
 };
-
-/**
- * Checks the bucket key and id an entry point was called with, and throws an
- * `EntitiesError` when they cannot name an entity.
- *
- * 1. The bucket is checked first, by `assertDeclaredBucket`: the bound schema
- *    has to describe it.
- * 2. The id is checked by `assertEntityId`: a string with content.
- * 3. It is called first, before the entry point reads or writes anything.
- *
- * @param bucketKey - The bucket the call names.
- * @param id - The value the call hands in as the id.
- * @returns Nothing.
- *
- * @example
- * assertEntityRef('posts', 'p1');   // passes
- * assertEntityRef('posts', 7);
- * // EntitiesError: Bucket "posts": the id must be a non-empty string, got
- * // number.
- * assertEntityRef('drafts', 'd1');
- * // EntitiesError: Bucket "drafts": the schema must describe the bucket.
- */
-export type AssertEntityRefFn = (bucketKey: string, id: unknown) => void;
-
-/**
- * Checks the record a CRUD write was called with, and throws an
- * `EntitiesError` when it breaks an input rule.
- *
- * 1. The id of the record is checked first, by `assertRecordId`: a record
- *    carries the id of the call, or none.
- * 2. The declared list relations are checked by `assertDeclaredLists`: each
- *    is a list of string ids, or absent.
- * 3. It is called right after `AssertEntityRefFn`, before the entry point
- *    reads or writes anything. So a record that breaks a rule throws also
- *    where the call would otherwise answer `false`.
- *
- * @param bucketKey - The bucket the call names.
- * @param id - The id the call names.
- * @param record - The record the call hands in.
- * @returns Nothing.
- *
- * @example
- * // The schema declares 'comments' as a list relation of posts.
- * assertEntityRecord('posts', 'p1', { title: 'Hello' });   // passes
- * assertEntityRecord('posts', 'p1', { id: 'p2' });
- * // EntitiesError: Bucket "posts", id "p1": the id of the record must equal
- * // the id of the call, got "p2".
- * assertEntityRecord('posts', 'p1', { comments: 'c1' });
- * // EntitiesError: Bucket "posts", list "comments": the value must be a list
- * // of string ids, got string.
- */
-export type AssertEntityRecordFn = (
-  bucketKey: string,
-  id: string,
-  record: EntityRecord
-) => void;
 
 /**
  * A graph adapter handle together with the ingest entry point.
