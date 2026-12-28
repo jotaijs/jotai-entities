@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'vitest';
+import { describe, expect, expectTypeOf, test } from 'vitest';
 import { createStore } from 'jotai/vanilla';
 import { createSeedGraphAdapter } from '../shared/graph-schema';
 import type { TestScenario } from '../shared/types';
@@ -45,7 +45,6 @@ type UpsertScenarioInput = {
 };
 
 type UpsertScenarioExpected = {
-  created: boolean;
   entityAfterUpsert: Record<string, unknown>;
 };
 
@@ -202,14 +201,13 @@ describe('adapter CRUD utils', () => {
     const scenarios: TestScenario<UpsertScenarioInput, UpsertScenarioExpected>[] = [
       {
         id: 'upsert-creates-when-missing',
-        description: 'upsert returns created=true for missing entity',
+        description: 'upsert returns true and creates a missing entity',
         input: {
           bucketKey: 'users',
           id: 'u1',
           partial: { name: 'Ada' }
         },
         expected: {
-          created: true,
           entityAfterUpsert: {
             id: 'u1',
             name: 'Ada'
@@ -218,7 +216,7 @@ describe('adapter CRUD utils', () => {
       },
       {
         id: 'upsert-updates-when-existing',
-        description: 'upsert returns created=false for existing entity',
+        description: 'upsert returns true and updates an existing entity',
         input: {
           bucketKey: 'users',
           id: 'u1',
@@ -226,11 +224,23 @@ describe('adapter CRUD utils', () => {
           partial: { name: 'Ada Lovelace' }
         },
         expected: {
-          created: false,
           entityAfterUpsert: {
             id: 'u1',
             name: 'Ada Lovelace'
           }
+        }
+      },
+      {
+        id: 'upsert-unchanged-entity',
+        description: 'upsert returns true when the stored values are unchanged',
+        input: {
+          bucketKey: 'users',
+          id: 'u1',
+          seedEntity: { name: 'Ada' },
+          partial: { name: 'Ada' }
+        },
+        expected: {
+          entityAfterUpsert: { id: 'u1', name: 'Ada' }
         }
       }
     ];
@@ -252,7 +262,8 @@ describe('adapter CRUD utils', () => {
         partial: input.partial
       });
 
-      expect(result).toEqual({ created: expected.created });
+      expectTypeOf(result).toEqualTypeOf<boolean | undefined>();
+      expect(result).toBe(true);
       expect(crud.read({ bucketKey: input.bucketKey, id: input.id })).toEqual(
         expected.entityAfterUpsert
       );
