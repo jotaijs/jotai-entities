@@ -1,5 +1,6 @@
+import type { CrudEntityRef } from './crud-utils';
 import { getValueAtPath } from './entity-store';
-import type { EntityRecord } from './types';
+import type { EntityBucketMap, EntityRecord } from './types';
 import { EntitiesError, InputErrorCode } from '../../normalizer/errors';
 import type { BucketPlan } from '../../normalizer/schema-plan';
 import { assertEntityId } from '../../normalizer/utils';
@@ -198,6 +199,50 @@ export const assertDeclaredLists = (
   }
 };
 
+type EntityReference = CrudEntityRef<EntityBucketMap>;
+
+/**
+ * Checks the bucket and id of a CRUD or relation operation.
+ *
+ * 1. Validate the bucket before the id so an undeclared bucket
+ *    takes precedence when both are invalid.
+ * 2. A valid reference does not require the entity to exist
+ *    in the store.
+ *
+ * @param plan - The result of resolving `input.bucketKey` against the schema.
+ * @param input - The bucket key and id supplied by the operation.
+ * @returns Nothing. TypeScript narrows `plan` to `BucketPlan` on success.
+ * @throws {EntitiesError} If the bucket is undeclared or the id is invalid.
+ */
+export function assertEntityReference(
+  plan: BucketPlan | undefined,
+  { bucketKey, id }: EntityReference
+): asserts plan is BucketPlan {
+  assertDeclaredBucket(plan, bucketKey);
+  assertEntityId(bucketKey, id);
+}
+
+/**
+ * Checks the owner reference and ids supplied to a relation write.
+ *
+ * 1. Validate the owner's bucket and id before checking the
+ *    supplied relation ids.
+ * 2. Invalid input is reported even when the owner does not
+ *    exist or the relation path is undeclared.
+ *
+ * @param plan - The result of resolving the owner's bucket.
+ * @param input - The owner reference, relation path and supplied ids.
+ * @returns Nothing.
+ * @throws {EntitiesError} If the reference or list of ids is invalid.
+ */
+export const assertRelationWriteInput = (
+  plan: BucketPlan | undefined,
+  input: EntityReference & { relationPath: string; ids: unknown }
+): void => {
+  assertEntityReference(plan, input);
+  assertRelationIds(input.bucketKey, input.relationPath, input.ids);
+};
+
 /**
  * Checks one bucket in a normalized payload before any store access.
  *
@@ -243,29 +288,38 @@ export function assertIngestBucket(
 }
 
 /**
- * Checks the ids handed to a relation list, and throws when one cannot be an
- * id.
+ * Checks an array of ids supplied for a relation.
+ * Callers that allow missing or null list fields skip them before this check.
  *
- * 1. Every entry is a string with content, like the id of an entity.
- * 2. The message names the bucket, the list and the first entry that breaks
- *    the rule.
+ * 1. `isArray` requires an array. An empty array passes.
+ * 2. Check each element in order. Report the first entry that is not a
+ *    non-empty string, including its zero-based index.
+ *
+ * @example
+ * assertRelationIds('posts', 'comments', []);
+ * assertRelationIds('posts', 'comments', ['c1', 'c2']);
+ * // Both calls pass.
+ *
+ * @example
+ * assertRelationIds('posts', 'comments', null);
+ * // EntitiesError: Bucket "posts", list "comments": the value must be a list
+ * // of string ids, got null.
+ *
+ * @example
+ * assertRelationIds('posts', 'comments', ['c1', 7]);
+ * // EntitiesError: Bucket "posts", list "comments", index 1: the entry must
+ * // be a non-empty string, got number.
+ *
+ * @example
+ * assertRelationIds('posts', 'comments', ['c1', '']);
+ * // EntitiesError: Bucket "posts", list "comments", index 1: the entry must
+ * // be a non-empty string, got an empty string.
  *
  * @param bucketKey - The bucket of the entity that owns the list.
  * @param relationPath - The path of the list inside the entity.
- * @param ids - The value handed in as the list of ids.
+ * @param ids - The value supplied as the list of ids.
  * @returns Nothing.
- * @throws {EntitiesError} When `ids` is not a list, or an entry is not a string
- *   with content.
- *
- * @example
- * assertRelationIds('posts', 'comments', ['c1', 'c2']);
- * // passes
- * assertRelationIds('posts', 'comments', ['c1', 7]);
- * // EntitiesError: Bucket "posts", list "comments", index 1: the entry must be
- * // a non-empty string, got number.
- * assertRelationIds('posts', 'comments', ['c1', '']);
- * // EntitiesError: Bucket "posts", list "comments", index 1: the entry must be
- * // a non-empty string, got an empty string.
+ * @throws {EntitiesError} If the value is not an array or an id is invalid.
  */
 export const assertRelationIds = (
   bucketKey: string,

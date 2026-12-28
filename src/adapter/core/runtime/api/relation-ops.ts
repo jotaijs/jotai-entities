@@ -2,7 +2,7 @@
  * Relation operations API for the graph adapter.
  *
  * Provides imperative mutations for relation ID arrays: append, prepend, remove, and replace.
- * Operates on entity relations with target existence validation.
+ * Checks that the entity owning the list exists before writing.
  */
 
 import type {
@@ -11,62 +11,91 @@ import type {
   GraphRelationIdsWriteInput,
   GraphRelationOpsApi
 } from '../../types';
-import type {
-  AssertEntityRefFn,
-  GraphAdapterWritePrimitives,
-  IsListRelationPathFn,
-  ReadEntityFn
-} from '../types';
-
-import { assertRelationIds } from '../../../common/input-rules';
+import type { GraphAdapterWritePrimitives, ReadEntityFn } from '../types';
+import { assertRelationWriteInput } from '../../../common/input-rules';
+import {
+  isListRelationPath,
+  type RelationResolver
+} from '../../../common/schema-relations';
 import { OperationName, runOperation } from '../../../../normalizer/errors';
-import { hasTargetEntity } from '../utils';
+import { hasRelationOwner } from '../utils';
 
-export const buildRelationOps = <TBuckets extends GraphBucketMap>(input: {
-  readEntity: ReadEntityFn<TBuckets>;
-  writePrimitives: GraphAdapterWritePrimitives<TBuckets>;
-  isListRelationPath: IsListRelationPathFn;
-  assertEntityRef: AssertEntityRefFn;
-}): GraphRelationOpsApi<TBuckets> => {
-  const { readEntity, writePrimitives, isListRelationPath, assertEntityRef } =
-    input;
+/**
+ * Builds the relation operations API of an adapter.
+ *
+ * 1. All four operations share the same input validation and
+ *    underlying relation writer.
+ * 2. Each operation supplies its own name to `runOperation` so
+ *    reported errors identify the operation that failed.
+ *
+ * @template TBuckets The entity types indexed by bucket key.
+ * @param operationContext - The entity reader, write primitives and
+ *   relation resolver.
+ * @returns The operations to append, prepend, remove and replace ids.
+ */
+export const buildRelationOps = <TBuckets extends GraphBucketMap>(
+  operationContext: {
+    readEntity: ReadEntityFn<TBuckets>;
+    writePrimitives: GraphAdapterWritePrimitives<TBuckets>;
+    relationResolver: RelationResolver;
+  }
+): GraphRelationOpsApi<TBuckets> => {
+  const { readEntity, writePrimitives, relationResolver } = operationContext;
 
+  /**
+   * Applies a relation operation to an existing entity.
+   *
+   * 1. Validate the bucket key, owner id and supplied ids before
+   *    accessing the store.
+   * 2. Require an existing owner and a relation list declared by
+   *    the schema. Ordinary arrays of strings must remain untouched.
+   * 3. Append, prepend and remove describe changes to the existing
+   *    list. An empty array provides nothing to change.
+   * 4. Replace describes the complete desired list. An empty array
+   *    therefore clears the existing list.
+   *
+   * @example
+   * // Each operation starts with comments = ['c1', 'c2'].
+   * //
+   * // Operation    Supplied ids    Result          Return
+   * // append       []              ['c1', 'c2']    false
+   * // prepend      []              ['c1', 'c2']    false
+   * // remove       []              ['c1', 'c2']    false
+   * // replace      []              []              true
+   *
+   * @template K The bucket key that determines the allowed relation paths.
+   * @param relationInput - The owner, relation path and supplied ids.
+   * @param kind - The operation to apply to the relation list.
+   * @returns `true` if the operation was carried out, even when nothing
+   *   changes. Returns `false` if a precondition fails.
+   * @throws {EntitiesError} If the bucket, owner id or supplied ids are invalid.
+   */
   const applyRelationOperation = <K extends GraphBucketKey<TBuckets>>(
     relationInput: GraphRelationIdsWriteInput<TBuckets, K>,
-    kind: 'append' | 'prepend' | 'remove' | 'replace',
-    requireNonEmptyIds = true
+    kind: 'append' | 'prepend' | 'remove' | 'replace'
   ): boolean => {
-    // Input rules first: a call that breaks one stops here, before anything
-    // is read, also where the operation would otherwise answer `false`.
-    assertEntityRef(relationInput.bucketKey, relationInput.id);
-    assertRelationIds(
-      relationInput.bucketKey,
-      relationInput.relationPath,
-      relationInput.ids
-    );
+    const plan = relationResolver(relationInput.bucketKey);
+    assertRelationWriteInput(plan, relationInput);
 
-    if (requireNonEmptyIds && relationInput.ids.length === 0) {
+    const { bucketKey, id, relationPath, ids } = relationInput;
+    if (kind !== 'replace' && ids.length === 0) {
       return false;
     }
 
-    if (!hasTargetEntity(readEntity, relationInput)) {
+    if (!hasRelationOwner(readEntity, relationInput)) {
       return false;
     }
 
-    // Bound to a schema: a relation op on a field the schema does not declare
-    // as a list relation would rewrite plain data as if it were ids.
-    if (
-      !isListRelationPath(relationInput.bucketKey, relationInput.relationPath)
-    ) {
+    if (!isListRelationPath(plan, relationPath)) {
       return false;
     }
 
     writePrimitives.applyRelationOps({
       kind,
-      bucketKey: relationInput.bucketKey,
-      id: relationInput.id,
-      relationPath: relationInput.relationPath,
-      ids: relationInput.ids
+      bucketKey,
+      id,
+      relationPath,
+      ids
     });
 
     return true;
@@ -87,7 +116,7 @@ export const buildRelationOps = <TBuckets extends GraphBucketMap>(input: {
       ),
     replaceIds: input =>
       runOperation(OperationName.RELATION_OPS_REPLACE_IDS, () =>
-        applyRelationOperation(input, 'replace', false)
+        applyRelationOperation(input, 'replace')
       )
   };
 

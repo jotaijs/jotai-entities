@@ -4,7 +4,7 @@ import { createStore } from 'jotai/vanilla';
 import { createSeedGraphAdapter } from '../shared/graph-schema';
 
 describe('graph adapter handle API', () => {
-  test('relationOps no-op on missing target and return execution status', () => {
+  test('appendIds runs only when the relation owner exists', () => {
     const adapter = createSeedGraphAdapter(createStore());
 
     expect(

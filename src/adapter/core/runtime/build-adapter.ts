@@ -14,13 +14,14 @@ import {
 } from '../../common/input-rules';
 import { createJotaiGraphStore } from '../../common/jotai-graph-store';
 import type { GraphWriteContext } from '../../common/normalizer-core-adapter';
-import { declaredListRelationPaths } from '../../common/schema-relations';
+import { declaredListRelationPaths, type RelationResolver } from '../../common/schema-relations';
 import { assertEntityId } from '../../../normalizer/utils';
-import type { GraphAdapterHandle, GraphBucketMap } from '../types';
+import type { GraphAdapterHandle, GraphBucketMap, GraphSelectors } from '../types';
 import {
   dedupeStringArray,
   isStringArray
 } from '../../../utils/string-array';
+import type { AdapterStore } from '../../common/types';
 import { buildWritePrimitives } from './write-primitives';
 import {
   buildSelectors,
@@ -36,8 +37,7 @@ import type {
   ReadRelationIdsFn,
   BuildGraphRuntimeOutput,
   BuildGraphRuntimeInput,
-  GraphAdapterWithIngest,
-  IsListRelationPathFn
+  GraphAdapterWithIngest
 } from './types';
 
 /**
@@ -67,8 +67,7 @@ import type {
  * @param input - The Jotai store and the relations the bound schema
  *   declares.
  * @returns The runtime (store, selectors, the atoms for the bucket list and
- *   the last result), the write primitives, the ingest entry
- *   point and the check for declared list-relation paths.
+ *   the last result), the write primitives and the ingest entry point.
  *
  * @example
  * const { writePrimitives, ingestPayload } = buildGraphRuntime<Buckets, Result>({
@@ -91,11 +90,6 @@ function buildGraphRuntime({
     relationResolver
   };
 
-  const isListRelationPath: IsListRelationPathFn = (bucketKey, relationPath) => {
-    return declaredListRelationPaths(relationResolver, bucketKey).includes(
-      relationPath
-    );
-  };
   const selectors = buildSelectors(registry, relationResolver);
 
   const writePrimitives = buildWritePrimitives({ writeContext });
@@ -115,8 +109,7 @@ function buildGraphRuntime({
   return {
     runtime,
     writePrimitives,
-    ingestPayload,
-    isListRelationPath
+    ingestPayload
   };
 }
 
@@ -135,8 +128,7 @@ export function buildGraphAdapterWithIngest<
     relationResolver: input.relationResolver
   });
 
-  const { runtime, writePrimitives, ingestPayload, isListRelationPath } =
-    runtimeBuild;
+  const { runtime, writePrimitives, ingestPayload } = runtimeBuild;
 
   /**
    * Internal imperative entity snapshot reader.
@@ -148,44 +140,7 @@ export function buildGraphAdapterWithIngest<
     );
   };
 
-  /**
-   * Internal imperative relation-id snapshot reader.
-   * Selector consumers must read `relationIdListAtom` directly to keep
-   * reactive dependencies narrow and predictable.
-   */
-  const readRelationIds: ReadRelationIdsFn<TBuckets> = (input): string[] => {
-    // A field the schema does not declare as a list relation has no relation
-    // ids, even if it happens to hold an array of strings.
-    if (!isListRelationPath(input.bucketKey, input.relationPath)) {
-      return [];
-    }
-
-    const relationIds = runtime.store.get(
-      runtime.selectors.relationIdListAtom(
-        input.bucketKey,
-        input.id,
-        input.relationPath
-      )
-    );
-
-    if (Array.isArray(relationIds)) {
-      return relationIds;
-    }
-
-    const entity = readEntity(input);
-    if (!entity) {
-      return [];
-    }
-
-    const fallbackPathValue = getValueAtPath(entity, input.relationPath);
-    if (!isStringArray(fallbackPathValue)) {
-      return [];
-    }
-
-    return dedupeStringArray(fallbackPathValue);
-  };
-
-  // The check every CRUD and relation operation runs first.
+  // The check every CRUD operation runs first.
   const assertEntityRef: AssertEntityRefFn = (bucketKey, id) => {
     assertDeclaredBucket(input.relationResolver(bucketKey), bucketKey);
     assertEntityId(bucketKey, id);
@@ -209,17 +164,17 @@ export function buildGraphAdapterWithIngest<
     assertEntityRecord
   });
 
-  const query = buildQuery({
-    runtime,
+  const query = buildStoreQuery(
+    runtime.store,
+    runtime.selectors,
     readEntity,
-    readRelationIds
-  });
+    input.relationResolver
+  );
 
   const relationOps = buildRelationOps({
     readEntity,
     writePrimitives,
-    isListRelationPath,
-    assertEntityRef
+    relationResolver: input.relationResolver
   });
 
   const graph: GraphAdapterHandle<TBuckets, TResult> = {
@@ -231,4 +186,73 @@ export function buildGraphAdapterWithIngest<
   };
 
   return { graph, ingestPayload };
+}
+
+/**
+ * Builds the graph's snapshot queries for a bound store.
+ *
+ * 1. Each read returns the current value without subscribing to changes.
+ * 2. After a write, call the same method again on the existing query
+ *    handle to obtain the latest value.
+ * 3. To receive updates automatically, subscribe to the corresponding
+ *    selector atom.
+ *
+ * @template TBuckets The entity types indexed by bucket key.
+ * @template TResult The type of the normalized root result.
+ * @param store - The store used for snapshot reads.
+ * @param readAtoms - The selectors for this store.
+ * @param readEntity - Reads a complete entity from this store.
+ * @param relationResolver - Looks up the declared list paths for a bucket.
+ * @returns The store's bucket queries and result reader.
+ */
+function buildStoreQuery<TBuckets extends GraphBucketMap, TResult>(
+  store: AdapterStore,
+  readAtoms: GraphSelectors<TBuckets, TResult>,
+  readEntity: ReadEntityFn<TBuckets>,
+  relationResolver: RelationResolver
+) {
+  /**
+   * Reads the current ids of a declared list relation.
+   *
+   * 1. The caller has already checked the relation path against the schema.
+   * 2. An empty stored list is a valid result. Only when the list is
+   *    missing do we fall back to the entity field and remove duplicate ids.
+   * 3. For reactive reads, use `relationIdListAtom` directly.
+   *
+   * @param input - The bucket, entity id and declared list path.
+   * @returns The current ids, or an empty array when none are available.
+   */
+  const readRelationIds: ReadRelationIdsFn<TBuckets> = (input): string[] => {
+    const relationIds = store.get(
+      readAtoms.relationIdListAtom(
+        input.bucketKey,
+        input.id,
+        input.relationPath
+      )
+    );
+
+    if (Array.isArray(relationIds)) {
+      return relationIds;
+    }
+
+    const entity = readEntity(input);
+    if (!entity) {
+      return [];
+    }
+
+    const fallbackPathValue = getValueAtPath(entity, input.relationPath);
+    if (!isStringArray(fallbackPathValue)) {
+      return [];
+    }
+
+    return dedupeStringArray(fallbackPathValue);
+  };
+
+  return buildQuery({
+    store,
+    readAtoms,
+    readEntity,
+    readRelationIds,
+    relationResolver
+  });
 }

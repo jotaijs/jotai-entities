@@ -66,15 +66,7 @@ export type BuildGraphRuntimeOutput<
   runtime: GraphAdapterRuntime<TBuckets, TResult>;
   writePrimitives: GraphAdapterWritePrimitives<TBuckets>;
   ingestPayload: IngestPayloadFn<TResult>;
-  isListRelationPath: IsListRelationPathFn;
 };
-
-/**
- * Whether `relationPath` may be used as a list relation of `bucketKey`.
- *
- * Only the paths the bound schema declares as lists of entities.
- */
-export type IsListRelationPathFn = (bucketKey: string, relationPath: string) => boolean;
 
 /**
  * Checks the bucket key and id an entry point was called with, and throws an
